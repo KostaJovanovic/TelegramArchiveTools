@@ -265,7 +265,13 @@ impl Lang {
     }
 }
 
-/// One fact from one part, and the messages it rests on.
+/// A [`Note`]'s weight when it is a part's story: a few sentences on what
+/// that stretch was about, as ReVision's chunk summary, so the summary is
+/// told from the stretch's gist and not rebuilt from separate facts.
+const STORY: &str = "story";
+
+/// One fact from one part, and the messages it rests on — or the part's
+/// story ([`STORY`]), which rests on none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     pub day: String,
@@ -300,11 +306,30 @@ impl Note {
         })
     }
 
+    /// The notes, after a part's story when the answer has one. The story's
+    /// day is left empty here: only the caller knows the part it is about.
     fn all_from(v: &Value) -> Vec<Note> {
-        v.get("notes")
+        let story = v
+            .get("story")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Note {
+                day: String::new(),
+                weight: STORY.into(),
+                what: s.to_string(),
+                ids: Vec::new(),
+            });
+        let notes = v
+            .get("notes")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Note::from_json).collect())
-            .unwrap_or_default()
+            .map(|a| a.iter().filter_map(Note::from_json).collect::<Vec<_>>())
+            .unwrap_or_default();
+        story.into_iter().chain(notes).collect()
+    }
+
+    fn is_story(&self) -> bool {
+        self.weight == STORY
     }
 
     fn to_json(&self) -> Value {
@@ -803,11 +828,15 @@ impl Run<'_> {
             }
             let part_ids: HashSet<i64> = part.ids.iter().copied().collect();
             let user = format!("Messages:\n\n{}", part.text);
-            match self.notes_call(&system, &user, &part_ids)? {
-                Answer::Got(got, timings) => {
+            match self.notes_call(&system, &user, &part_ids, true)? {
+                Answer::Got(mut got, timings) => {
+                    for n in got.iter_mut().filter(|n| n.is_story()) {
+                        n.day = part.first.to_string();
+                    }
                     // The merge's rule, for the same reason: an empty answer
                     // kept is a part left out of every summary after this one.
-                    if got.is_empty() && part.ids.len() > NOTHING_TO_NOTE {
+                    // A story with no notes under it is that empty answer too.
+                    if got.iter().all(Note::is_story) && part.ids.len() > NOTHING_TO_NOTE {
                         on(Event::Say(format!(
                             "part {} of {}: no notes on {} messages; not kept, so a re-run asks again",
                             i + 1,
@@ -858,6 +887,28 @@ impl Run<'_> {
     /// Notes cut down until they fit `room`: merged by the model first, then,
     /// if that does not get there, the least important dropped.
     fn fit(
+        &self,
+        about: &prompt::About,
+        notes: Vec<Note>,
+        room: usize,
+        on: &mut dyn FnMut(Event),
+    ) -> Result<Vec<Note>, Error> {
+        // The stories are never merged: each is already one part's gist, and
+        // the merge prompt knows only notes. They go back in by day, ahead
+        // of their day's notes (the sort is stable).
+        let (stories, notes): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(Note::is_story);
+        let told = if stories.is_empty() {
+            0
+        } else {
+            self.tokens(&lines_of(&stories))? + 1
+        };
+        let mut kept = self.fit_notes(about, notes, room.saturating_sub(told), on)?;
+        kept.splice(0..0, stories);
+        kept.sort_by(|a, b| a.day.cmp(&b.day));
+        Ok(kept)
+    }
+
+    fn fit_notes(
         &self,
         about: &prompt::About,
         mut notes: Vec<Note>,
@@ -912,7 +963,7 @@ impl Run<'_> {
                     continue;
                 }
                 asked += 1;
-                match self.notes_call(&system, &user, &known)? {
+                match self.notes_call(&system, &user, &known, false)? {
                     Answer::Got(got, _) if !got.is_empty() => {
                         self.cache.put(&key, &got);
                         merged.extend(got);
@@ -954,11 +1005,12 @@ impl Run<'_> {
         system: &str,
         user: &str,
         known: &HashSet<i64>,
+        story: bool,
     ) -> Result<Answer<Vec<Note>>, Error> {
         let mut body = self.body(system, user, NOTES_ANSWER);
         body["response_format"] = json!({
             "type": "json_schema",
-            "json_schema": { "name": "notes", "strict": true, "schema": prompt::notes_schema() }
+            "json_schema": { "name": "notes", "strict": true, "schema": prompt::notes_schema(story) }
         });
         Ok(match json_answer(self.client, &body, self.cancel)? {
             Answer::Got(v, timings) => {
@@ -2068,5 +2120,24 @@ mod tests {
         .unwrap();
         assert_eq!(n.line(), "- 2024-12-02 [major] Strike. [#1, #2]");
         assert!(Note::from_json(&json!({"what": ""})).is_none());
+    }
+
+    #[test]
+    fn a_story_comes_first_and_survives_the_cache() {
+        let v = json!({"story": " The strike was planned. ", "notes": [
+            {"day": "2024-12-02", "weight": "major", "what": "Strike.", "ids": [1]}
+        ]});
+        let mut got = Note::all_from(&v);
+        assert_eq!(got.len(), 2);
+        assert!(got[0].is_story() && got[0].ids.is_empty());
+        got[0].day = "2024-12-02".into();
+        assert_eq!(
+            got[0].line(),
+            "- 2024-12-02 [story] The strike was planned."
+        );
+        // The cache writes notes back as `{"notes": [...]}`, story among them.
+        let kept = json!({ "notes": got.iter().map(Note::to_json).collect::<Vec<_>>() });
+        assert_eq!(Note::all_from(&kept), got);
+        assert!(Note::all_from(&json!({"story": "", "notes": []})).is_empty());
     }
 }

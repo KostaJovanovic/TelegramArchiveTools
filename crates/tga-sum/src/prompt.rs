@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::{Lang, Length};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// What the lines and the notes look like, said once for every prompt.
 const READING: &str = "Each line is one message: `#id HH:MM name (re #id): text`. \
@@ -28,6 +28,11 @@ machine read off it, which may have misread a letter or two; \
 to and what it says — what somebody shared, not what they wrote; \
 `(N reactions)` says how much the room reacted. A name in square brackets after the \
 time is the forum topic the message was posted in.";
+
+/// What a `[story]` line among the notes is, for every prompt that reads notes.
+const STORIES: &str = "A line `- YYYY-MM-DD [story] …` is the gist of the stretch of \
+messages starting that day, in a few sentences, before that stretch's notes; it cites \
+nothing, so never cite from it.";
 
 /// Where the summary is from, for every prompt's first sentence.
 pub struct About<'a> {
@@ -73,7 +78,10 @@ pub fn language(lang: Lang) -> &'static str {
 pub fn notes(about: &About, lang: Lang) -> String {
     format!(
         "You read one stretch of {of}. {READING}\n\n\
-         List what happened, as notes for a summary written later. Be thorough and \
+         First, `story`: 3 to 6 sentences on what this stretch was about — what people \
+         were busy with, what changed, how it ended — told as a story, with names as \
+         written and no ids.\n\
+         Then list what happened, as notes for a summary written later. Be thorough and \
          faithful: report every real event, and invent nothing. What counts: decisions, \
          plans and deadlines, events and actions, meetings, announcements, documents \
          shared, discussions and disagreements, problems, questions left open, who took on \
@@ -152,9 +160,12 @@ pub fn headings(lang: Lang) -> &'static str {
 /// The summary itself. `from_notes` says whether it reads notes or messages.
 pub fn final_text(about: &About, length: Length, lang: Lang, from_notes: bool) -> String {
     let input = if from_notes {
-        "notes taken from the messages, one per line: `- YYYY-MM-DD [weight] what happened \
-         [#ids]`, where the ids are the messages each note rests on"
-            .to_string()
+        format!(
+            "notes taken from the messages, one per line: `- YYYY-MM-DD [weight] what happened \
+             [#ids]`, where the ids are the messages each note rests on. {STORIES} Tell the \
+             summary the way the stories tell it, and take its facts and citations from the \
+             notes"
+        )
     } else {
         format!("the messages themselves. {READING}")
     };
@@ -261,11 +272,12 @@ pub fn chat(about: &About, basis: Basis) -> String {
              messages of that day were left out. Where a note and a message disagree, the \
              message is right: answer from the messages, and cite them."
         ),
-        Basis::Notes => "notes taken from the messages — the days were too many to read \
+        Basis::Notes => format!(
+            "notes taken from the messages — the days were too many to read \
              whole — one per line: `- YYYY-MM-DD [weight] what happened [#ids]`, where the \
-             ids are the messages each note rests on. A note can be wrong about who held \
-             which position; when an answer turns on that, say it rests on the notes."
-            .to_string(),
+             ids are the messages each note rests on. {STORIES} A note can be wrong about who \
+             held which position; when an answer turns on that, say it rests on the notes."
+        ),
     };
     format!(
         "You answer questions about what was said in {of} {span}. You get {input}\n\n\
@@ -342,7 +354,21 @@ pub fn overview(about: &About, lang: Lang) -> String {
 /// The notes' shape. `maxItems` everywhere: without a cap Gemma has been
 /// seen to loop on an id list ("487, 488, 489, …") until it hit the answer
 /// limit.
-pub fn notes_schema() -> Value {
+///
+/// `story` asks for the part's story first, as [`notes`] does; the merge,
+/// which reads notes and not a stretch of messages, has none.
+pub fn notes_schema(story: bool) -> Value {
+    let mut schema = notes_only_schema();
+    if story {
+        // First in the object, so the gist is written before the details.
+        let notes = schema["properties"]["notes"].take();
+        schema["properties"] = json!({ "story": { "type": "string" }, "notes": notes });
+        schema["required"] = json!(["story", "notes"]);
+    }
+    schema
+}
+
+fn notes_only_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,

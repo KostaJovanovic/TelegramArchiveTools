@@ -187,6 +187,16 @@ What changed from the plan below while building it:
     dropped as they stream (`Bullets`), and a limit that fell among them
     cut nothing shown.
   - `prompt::VERSION` 5: every cached note is taken again.
+- **A story for each part, as ReVision's chunk summary (2026-11-25, the
+  account holder's ask).** ReVision's summaries read better because a day is
+  written from each stretch's 3–6-sentence summary as well as its events;
+  ours had only separate facts to rebuild the story from. The notes answer now
+  starts with `story`, kept as a note of weight `story` (no ids, dated at the
+  part's first day) so the cache, the merge and questions carry it unchanged.
+  The merge never sees the stories; they go back in by day ahead of that day's
+  notes. The final prompt tells the summary as the stories do and cites only
+  from the notes. Citations stay: Gemma still errs, and the source is how
+  that is caught. `prompt::VERSION` 7. Not measured; judged on real chats.
 - **ReVision's server is reported, and can be stopped (2026-10-15, the
   account holder's ask).** While the view is open and nothing of ours is on
   the port, it looks every 5 s at who listens there (`tt-app/src/holder.rs`:
