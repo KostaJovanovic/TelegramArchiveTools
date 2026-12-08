@@ -323,7 +323,9 @@ What changed from the plan below while building it:
     text): `{#1}`, `[<1]`, a bare `#1, #2` run after a sentence when one id
     was given, and `[88800, 88863]` with one id never given (five digits or
     more, which no year is). In 4 of 8 runs they reached the reader as
-    plain text, unchecked.
+    plain text, unchecked. Runs 26a–d, with it: a bullet without a
+    checked citation in 1 of 4 (2 of 4 in 25a–d), and that one has no
+    citation at all.
   - **Speech is an extra, like the photos**: a Whisper that dies or will
     not start keeps what it heard and the summary goes on; a stitching
     error keeps the plain transcript. The runners start isolated (`-I -X
