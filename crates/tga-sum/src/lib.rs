@@ -27,6 +27,8 @@ pub mod lines;
 pub mod ocr;
 pub mod prompt;
 pub mod server;
+pub mod speech;
+pub mod words;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +41,7 @@ use tga_notes::Row;
 pub use cache::Cache;
 pub use client::{Client, Props, Streamed, Timings};
 pub use server::{Keeper, Launch, Want};
+pub use words::Word;
 
 /// Messages are read in parts no bigger than this: ReVision's `CHUNK_TOKENS`
 /// (about 150 messages), the size at which its extraction found 79% of
@@ -227,9 +230,13 @@ impl Length {
 
     /// The most bullets this length may write. The prompt asks a Brief for 2
     /// to 6, and the 26B-A4B wrote nine on a busy day, the last ones the least
-    /// important by its own order (2026-10-20, CMŠ's 24 hours).
-    fn bullets(self) -> Option<usize> {
+    /// important by its own order (2026-10-20, CMŠ's 24 hours). A topic read
+    /// in more than [`BUSY_PARTS`] parts gets [`BUSY_BULLETS`]: six could not
+    /// hold a day of seven parts, and its evening was crowded out by more
+    /// on the morning's dispute in every run (2026-11-28, ЦМШ).
+    fn bullets(self, parts: usize) -> Option<usize> {
         match self {
+            Length::Brief if parts > BUSY_PARTS => Some(BUSY_BULLETS),
             Length::Brief => Some(BRIEF_BULLETS),
             _ => None,
         }
@@ -238,6 +245,9 @@ impl Length {
 
 /// [`Length::Brief`]'s most bullets, as its prompt asks.
 const BRIEF_BULLETS: usize = 6;
+/// … and for a topic busier than [`BUSY_PARTS`] parts.
+const BUSY_BULLETS: usize = 8;
+const BUSY_PARTS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -371,6 +381,8 @@ pub struct Request<'a> {
     pub lang: Lang,
     pub from: NaiveDate,
     pub to: NaiveDate,
+    /// The chat's own words ([`words`]): those a call's input uses go with it.
+    pub words: &'a [Word],
 }
 
 /// What a run reports while it works.
@@ -511,16 +523,28 @@ pub fn summarise(
         return Err(Error::Bad("nothing was said in these days".into()));
     }
     let headed = request.by_topic && request.forum;
-    for (name, rows) in &groups.busy {
+    // Topics are written quietest first, and one read from notes reads what
+    // the ones before it say: a reports topic names who called the elections,
+    // which the busy topic only argues about (2026-12-08, ЦМШ). Shown busiest
+    // first.
+    let mut order: Vec<usize> = (0..groups.busy.len()).collect();
+    if headed {
+        order.reverse();
+    }
+    let mut written: Vec<Option<Section>> = vec![None; groups.busy.len()];
+    for i in order {
+        let (name, rows) = &groups.busy[i];
         if headed {
             on(Event::Section(Some(name.clone().unwrap_or_default())));
         }
-        let text = run.one(name.as_deref(), rows, &mut summary, on)?;
-        summary.sections.push(Section {
+        let elsewhere = elsewhere(written.iter().flatten());
+        let text = run.one(name.as_deref(), rows, &elsewhere, &mut summary, on)?;
+        written[i] = Some(Section {
             heading: if headed { name.clone() } else { None },
             text,
         });
     }
+    summary.sections = written.into_iter().flatten().collect();
     summary.quiet = groups.quiet;
 
     // A short or brief summary is the overview already: each topic's opens
@@ -556,6 +580,34 @@ fn documents_heading(lang: Lang) -> &'static str {
         Lang::Serbian => "Dokumenti",
         _ => "Documents",
     }
+}
+
+/// Most characters of other topics' summaries a topic's final call reads.
+const ELSEWHERE_CHARS: usize = 6_000;
+
+/// Other topics' finished sections, as the block a topic's final call reads
+/// before its own input: context, with their citations taken out so none is
+/// copied. Empty when there are none.
+fn elsewhere<'s>(sections: impl Iterator<Item = &'s Section>) -> String {
+    let none = HashSet::new();
+    let text: Vec<String> = sections
+        .map(|s| {
+            format!(
+                "### {}\n{}",
+                s.heading.as_deref().unwrap_or_default(),
+                cite::clean(&s.text, &none).trim()
+            )
+        })
+        .collect();
+    if text.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Elsewhere in the group these days — other topics' summaries, for context only: \
+         use them to tell who did what and what a message refers to. Do not summarise \
+         them, repeat them or cite from them.\n\n{}\n\n---\n\n",
+        shorten(&text.join("\n\n"), ELSEWHERE_CHARS)
+    )
 }
 
 /// The rows to summarise, as one group or one per topic.
@@ -603,7 +655,9 @@ fn groups<'r>(request: &Request<'r>) -> Groups<'r> {
     let mut busy: Vec<(usize, Vec<&Row>)> = Vec::new();
     let mut quiet = Vec::new();
     for (topic, rows) in by {
-        if said(&rows) >= LEAST_TOPIC {
+        // A document is never nothing to summarise: a reports topic is two
+        // messages a day, and they are the day's reports.
+        if said(&rows) >= LEAST_TOPIC || rows.iter().any(|r| r.doc.is_some()) {
             busy.push((topic, rows));
         } else if said(&rows) > 0 {
             quiet.push((name(topic), said(&rows)));
@@ -648,7 +702,7 @@ pub fn one_call(request: &Request) -> Option<(String, String)> {
         from: &from,
         to: &to,
     };
-    let system = prompt::final_text(&about, whole.length, whole.lang, false);
+    let system = prompt::final_text(&about, whole.length, whole.lang, false, BRIEF_BULLETS);
     let text: Vec<String> = days_of(&whole, topic.as_deref(), &rows)
         .iter()
         .map(cut::Day::text)
@@ -699,11 +753,13 @@ impl Run<'_> {
         }
     }
 
-    /// One group's summary: the whole range, or one topic of it.
+    /// One group's summary: the whole range, or one topic of it. Read from
+    /// notes, `elsewhere` (other topics' summaries, [`elsewhere`]) comes first.
     fn one(
         &self,
         topic: Option<&str>,
         rows: &[&Row],
+        elsewhere: &str,
         summary: &mut Summary,
         on: &mut dyn FnMut(Event),
     ) -> Result<String, Error> {
@@ -712,7 +768,7 @@ impl Run<'_> {
         let to = req.to.to_string();
         let about = self.about(topic, &from, &to);
         let known: HashSet<i64> = rows.iter().map(|r| r.id).collect();
-        let direct = prompt::final_text(&about, req.length, req.lang, false);
+        let direct = prompt::final_text(&about, req.length, req.lang, false, BRIEF_BULLETS);
         let reserve = req.length.answer();
         let (text, cut) = match self.gather(
             &about,
@@ -730,11 +786,30 @@ impl Run<'_> {
                 req.length.answer(),
                 &known,
                 Some(req.length),
+                req.length.bullets(1),
                 on,
             )?,
             Gathered::Notes(notes, _) => {
-                let system = prompt::final_text(&about, req.length, req.lang, true);
-                let room = self.budget(&system, reserve)?.min(self.sizes.input);
+                let parts = notes.iter().filter(|n| n.is_story()).count();
+                let bullets = req.length.bullets(parts);
+                let system = prompt::final_text(
+                    &about,
+                    req.length,
+                    req.lang,
+                    true,
+                    bullets.unwrap_or(BRIEF_BULLETS),
+                );
+                // Only a topic read from notes reads the others: there a fact
+                // named elsewhere was misread (2 of 4 runs, none with it); a
+                // topic read whole repeated the others' matters instead.
+                let context = if elsewhere.is_empty() {
+                    0
+                } else {
+                    self.tokens(elsewhere)?
+                };
+                let room = self
+                    .budget(&system, reserve + context)?
+                    .min(self.sizes.input.saturating_sub(context));
                 let notes = self.fit(&about, notes, room, on)?;
                 // The ids it was shown, not every id in the range: a
                 // neighbour of a real id (#21280 for #21281) is a message in
@@ -743,10 +818,11 @@ impl Run<'_> {
                     notes.iter().flat_map(|n| n.ids.iter().copied()).collect();
                 self.write(
                     &system,
-                    &format!("Notes:\n\n{}", lines_of(&notes)),
+                    &format!("{elsewhere}Notes:\n\n{}", lines_of(&notes)),
                     req.length.answer(),
                     &shown,
                     Some(req.length),
+                    bullets,
                     on,
                 )?
             }
@@ -812,6 +888,7 @@ impl Run<'_> {
                 topic.unwrap_or(""),
                 "notes",
                 &system,
+                &words::block(req.words, &part.text),
                 &part.text,
             ]);
             let started = Instant::now();
@@ -956,6 +1033,7 @@ impl Run<'_> {
                     self.request.chat,
                     "merge",
                     &system,
+                    &words::block(self.request.words, &user),
                     &user,
                 ]);
                 if let Some(kept) = self.cache.get(&key) {
@@ -1049,6 +1127,7 @@ impl Run<'_> {
             &input.join("\n\n"),
             OVERVIEW_ANSWER,
             &HashSet::new(),
+            None,
             None,
             on,
         )
@@ -1182,7 +1261,15 @@ impl Run<'_> {
             on(Event::Text(kept.clone()));
             return Ok((format!("{head}{kept}"), false));
         }
-        match self.write(&system, &user, DOCUMENT_ANSWER, &HashSet::new(), None, on) {
+        match self.write(
+            &system,
+            &user,
+            DOCUMENT_ANSWER,
+            &HashSet::new(),
+            None,
+            None,
+            on,
+        ) {
             Ok((text, cut)) => {
                 // A cut answer is not kept: a re-run would lose that it was.
                 if !cut && !text.is_empty() {
@@ -1207,8 +1294,9 @@ impl Run<'_> {
     }
 
     /// A streamed call whose text is the summary, and whether the length
-    /// limit cut it. `length` is the summary's, for its citations and its
-    /// bullets; `None` for a text that has neither.
+    /// limit cut it. `length` is the summary's, for its citations; `None` for
+    /// a text that has none. `bullets` is the most it may write.
+    #[allow(clippy::too_many_arguments)]
     fn write(
         &self,
         system: &str,
@@ -1216,6 +1304,7 @@ impl Run<'_> {
         answer: usize,
         known: &HashSet<i64>,
         length: Option<Length>,
+        bullets: Option<usize>,
         on: &mut dyn FnMut(Event),
     ) -> Result<(String, bool), Error> {
         let body = self.body(system, user, answer);
@@ -1225,7 +1314,8 @@ impl Run<'_> {
             self.client,
             &body,
             if cites { known } else { &none },
-            length.and_then(Length::bullets),
+            bullets,
+            self.request.lang,
             self.cancel,
             on,
         )
@@ -1234,6 +1324,7 @@ impl Run<'_> {
     /// A request body, with the loaded model's own sampling and its thinking
     /// off.
     fn body(&self, system: &str, user: &str, max_tokens: usize) -> Value {
+        let system = format!("{system}{}", words::block(self.request.words, user));
         sampled(
             json!([
                 { "role": "system", "content": system },
@@ -1314,6 +1405,7 @@ fn stream_cited(
     body: &Value,
     known: &HashSet<i64>,
     bullets: Option<usize>,
+    lang: Lang,
     cancel: &AtomicBool,
     on: &mut dyn FnMut(Event),
 ) -> Result<(String, bool), Error> {
@@ -1322,7 +1414,12 @@ fn stream_cited(
     let mut text = String::new();
     let mut started = false;
     let streamed = client.stream(body, cancel, &mut |piece| {
-        let mut shown = most.push(&filter.push(piece));
+        let piece = if lang == Lang::Serbian {
+            serbian_letters(piece)
+        } else {
+            piece.to_string()
+        };
+        let mut shown = most.push(&filter.push(&piece));
         if !started {
             // The model's habit of opening on a blank line.
             shown = shown.trim_start().to_string();
@@ -1342,7 +1439,7 @@ fn stream_cited(
     on(Event::Written(streamed.timings));
     if most.over {
         on(Event::Say(format!(
-            "the answer went past {} bullets; the rest is left out",
+            "the answer went on past its bullets (at most {}); the rest is left out",
             bullets.unwrap_or_default()
         )));
     }
@@ -1353,17 +1450,49 @@ fn stream_cited(
             body["max_tokens"].as_u64().unwrap_or_default()
         )));
     }
+    // What is saved has its oddly written citations checked too; the stream
+    // showed them as written.
+    if !known.is_empty() {
+        text = cite::clean(&cite::loose(&text, known), known);
+    }
     Ok((text.trim().to_string(), cut))
+}
+
+/// Other alphabets' letters the 26B-A4B slips into Serbian ("Jasmiła",
+/// "učvrści": in 3 of 4 runs, 2026-11-28, ЦМШ) as the Serbian
+/// letter meant. The prompt asks for only Serbian letters; this holds it.
+fn serbian_letters(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            'ł' => out.push('l'),
+            'Ł' => out.push('L'),
+            'ś' => out.push('š'),
+            'Ś' => out.push('Š'),
+            'ż' | 'ź' => out.push('ž'),
+            'Ż' | 'Ź' => out.push('Ž'),
+            'ę' => out.push('e'),
+            'ą' => out.push('a'),
+            'ń' => out.push_str("nj"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// A streamed text cut before its bullet past the most: a line beginning
 /// `- ` or `* `. A line's first two characters are held until they show
-/// whether it is one.
+/// whether it is one, and a bullet is held whole, until its line ends: one
+/// the answer already gave, word for word, is dropped (2026-11-28, ЦМШ).
 struct Bullets {
     most: Option<usize>,
     seen: usize,
     /// The current line's start, while it could still be a bullet.
     held: String,
+    /// The current bullet, until its line ends.
+    line: Option<String>,
+    /// The bullets given, as compared.
+    said: HashSet<String>,
     /// At the start of a line.
     start: bool,
     /// Past the most: everything from here is dropped.
@@ -1376,8 +1505,20 @@ impl Bullets {
             most,
             seen: 0,
             held: String::new(),
+            line: None,
+            said: HashSet::new(),
             start: true,
             over: false,
+        }
+    }
+
+    /// A whole bullet line, or nothing when it was given before.
+    fn keep(&mut self, line: String) -> String {
+        if self.said.insert(line.trim().to_lowercase()) {
+            self.seen += 1;
+            line
+        } else {
+            String::new()
         }
     }
 
@@ -1390,6 +1531,15 @@ impl Bullets {
             if self.over {
                 break;
             }
+            if let Some(line) = self.line.as_mut() {
+                line.push(c);
+                if c == '\n' {
+                    let line = self.line.take().unwrap_or_default();
+                    out.push_str(&self.keep(line));
+                    self.start = true;
+                }
+                continue;
+            }
             if !self.start {
                 out.push(c);
                 self.start = c == '\n';
@@ -1399,13 +1549,21 @@ impl Bullets {
             if self.held == "-" || self.held == "*" {
                 continue;
             }
+            // A bold line after the bullets is the model starting a second
+            // summary (2026-11-28, ЦМШ): the answer ends there.
+            if self.held == "**" && self.seen > 0 {
+                self.over = true;
+                self.held.clear();
+                break;
+            }
             if self.held == "- " || self.held == "* " {
-                self.seen += 1;
-                if self.seen > most {
+                if self.seen >= most {
                     self.over = true;
                     self.held.clear();
                     break;
                 }
+                self.line = Some(std::mem::take(&mut self.held));
+                continue;
             }
             out.push_str(&self.held);
             self.held.clear();
@@ -1417,10 +1575,13 @@ impl Bullets {
     /// What was held when the text ended.
     fn finish(&mut self) -> String {
         if self.over {
-            String::new()
-        } else {
-            std::mem::take(&mut self.held)
+            return String::new();
         }
+        let mut rest = std::mem::take(&mut self.held);
+        if let Some(line) = self.line.take() {
+            rest.push_str(&self.keep(line));
+        }
+        rest
     }
 }
 
@@ -1745,7 +1906,11 @@ pub fn answer(
             &grounding.known,
         ),
     };
-    let system = format!("{}\n\n{input}", prompt::chat(&about, basis));
+    let system = format!(
+        "{}{}\n\n{input}",
+        prompt::chat(&about, basis),
+        words::block(request.words, &format!("{input}\n{question}"))
+    );
     let mut messages = vec![json!({ "role": "system", "content": system })];
     for turn in &kept {
         messages.push(json!({ "role": "user", "content": turn.question }));
@@ -1759,6 +1924,7 @@ pub fn answer(
         &body(Value::Array(messages), CHAT_ANSWER),
         known,
         None,
+        request.lang,
         cancel,
         on,
     )?;
@@ -2013,6 +2179,28 @@ mod tests {
             bulleted(Some(1), "- a\n-5 degrees\n--\n-", 1),
             ("- a\n-5 degrees\n--\n-".to_string(), false)
         );
+        assert_eq!(
+            serbian_letters("Jasmiła, Łuka, żena, ćevap"),
+            "Jasmila, Luka, žena, ćevap"
+        );
+        // A bullet given twice is given once, and counts once.
+        for size in [1, 4, 100] {
+            assert_eq!(
+                bulleted(Some(2), "- a [#1]\n- A [#1]\n- b\n- c", size),
+                ("- a [#1]\n- b\n".to_string(), true)
+            );
+            assert_eq!(
+                bulleted(Some(3), "- a\n- a", size),
+                ("- a\n".to_string(), false)
+            );
+        }
+        // A second headline after the bullets ends the answer.
+        for size in [1, 3, 100] {
+            assert_eq!(
+                bulleted(Some(6), "**Gist.**\n- one\n**Again.**\n- two\n", size),
+                ("**Gist.**\n- one\n".to_string(), true)
+            );
+        }
     }
 
     #[test]
@@ -2055,6 +2243,7 @@ mod tests {
             lang: Lang::English,
             from: NaiveDate::from_ymd_opt(2024, 12, 2).unwrap(),
             to: NaiveDate::from_ymd_opt(2024, 12, 2).unwrap(),
+            words: &[],
         }
     }
 

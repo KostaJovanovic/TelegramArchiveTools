@@ -860,6 +860,13 @@ impl SummariesState {
                                 if f.unread_photos == 1 { "" } else { "s" }
                             ));
                         }
+                        if f.unheard > 0 {
+                            self.status.push_str(&format!(
+                                " — {} recording{} not written down",
+                                f.unheard,
+                                if f.unheard == 1 { "" } else { "s" }
+                            ));
+                        }
                         self.shown = Some(f.path);
                         if let Some(p) = &self.picked {
                             self.saved = run::saved(&p.home);
@@ -904,6 +911,8 @@ pub(super) fn summary_server(settings: &tgx_tg::config::Settings) -> Server {
         launch,
         photos: settings.summary_photos,
         ocr,
+        whisper: tga_run::tga_sum::speech::find(&models),
+        revision: tga_run::summary::revision_beside(&models),
         links: settings.summary_links,
     }
 }
@@ -2333,11 +2342,13 @@ mod tests {
                 ..Default::default()
             },
             unread_photos: 1,
+            unheard: 2,
         })));
         assert_eq!(s.text, "# Saved", "the file's text, header and all");
         assert!(s.status.starts_with("Saved as 2025-01-01_short_sr.md"));
         assert!(s.status.contains("1 of 4 parts got no answer"));
         assert!(s.status.contains("the text in 1 photo was not read"));
+        assert!(s.status.contains("2 recordings not written down"));
         assert_eq!(s.shown, Some(PathBuf::from("2025-01-01_short_sr.md")));
     }
 

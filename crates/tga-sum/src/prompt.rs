@@ -16,18 +16,27 @@ use serde_json::{json, Value};
 
 use crate::{Lang, Length};
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 11;
 
 /// What the lines and the notes look like, said once for every prompt.
 const READING: &str = "Each line is one message: `#id HH:MM name (re #id): text`. \
+`(re #id, earlier: \"name: text\")` is a reply to an older message you are not given, \
+and what that message said — context for the reply, never something to cite. \
 A line `== YYYY-MM-DD Day ==` starts a day. `[photo]`, `[video]` and the like mark \
 attachments; `[document \"name\", dated …: text]` is a file with the text inside it; \
 `[photo with text: …]` is a photo — a poster, a screenshot, a page — and the text a \
-machine read off it, which may have misread a letter or two; \
+machine read off it, which may have misread a letter or two; `[speech: …]` is what \
+was said in a voice message or video, as a machine heard it — a misheard word is \
+possible; \
 `[linked page \"title\" (site, published day): text]` is a web page the message linked \
 to and what it says — what somebody shared, not what they wrote; \
+`[poll \"question\": answers, N voters]` is a vote put to the group on what its \
+question names — each poll its own vote, even one posted after another; what was put \
+to the vote, not its result unless the counts or later messages say it; \
 `(N reactions)` says how much the room reacted. A name in square brackets after the \
-time is the forum topic the message was posted in.";
+time is the forum topic the message was posted in. An `@name` inside the text is \
+somebody's account, a person's or a channel's: \"@x objavio\" says that account posted \
+something, never that a faculty or body called x decided or did it.";
 
 /// What a `[story]` line among the notes is, for every prompt that reads notes.
 const STORIES: &str = "A line `- YYYY-MM-DD [story] …` is the gist of the stretch of \
@@ -64,7 +73,8 @@ pub fn language(lang: Lang) -> &'static str {
     match lang {
         Lang::Serbian => {
             "Write in Serbian, Latin script, ekavian (\"dete\", \"mleko\", \"uvek\" — never \
-             \"dijete\", \"mlijeko\", \"uvijek\"), whatever script or dialect the messages use."
+             \"dijete\", \"mlijeko\", \"uvijek\"), whatever script or dialect the messages use. \
+             Only Serbian letters: č ć đ š ž, never ł ż ę ą ś or other alphabets' letters."
         }
         Lang::English => "Write in English, whatever language the messages are in.",
         Lang::AsChat => {
@@ -86,7 +96,10 @@ pub fn notes(about: &About, lang: Lang) -> String {
          plans and deadlines, events and actions, meetings, announcements, documents \
          shared, discussions and disagreements, problems, questions left open, who took on \
          what.\n\
-         - Merge many messages about one thing into ONE note.\n\
+         - Merge many messages about one thing into ONE note. A run of jokes, \
+         suggestions or reactions on one theme — even a long one with many people — is \
+         ONE note saying what the theme was, what started it and what came of it; never \
+         a note per message.\n\
          - A discussion, dispute or argument is ONE note from its start to its end: what \
          it was about, who held which position, and how it ended — or that it did not.\n\
          - Name who held each position, person by person, one position per sentence: \
@@ -96,12 +109,16 @@ pub fn notes(about: &About, lang: Lang) -> String {
          - Keep apart things with similar names — two groups, two meetings, two \
          documents, two proposals. Say which one each note is about: by who made it, its \
          date or its name.\n\
+         - A question or answer is about what was being talked about just before it — \
+         the line it replies to, or the last few lines — not about something hours \
+         earlier with similar words.\n\
          - Every meeting that took place is its own note, on the day it was held, with \
          what was decided.\n\
          - A decision is only what the messages show was decided: a vote or poll \
          adopted, or the people responsible agreeing to it. A proposal, request, appeal or \
          opinion is not a decision, however often it is repeated: say who proposed or \
-         asked for what, and whether it was taken up.\n\
+         asked for what, and whether it was taken up. A joke or a sarcastic line is \
+         not a proposal: the replies and reactions around it show which it was.\n\
          - A document shared is ONE note: who shared it, what it is, and what it decides \
          or asks for, in a sentence or two — never a note per section.\n\
          - One fact per note, in one or two sentences, concrete: names, places, numbers \
@@ -111,13 +128,28 @@ pub fn notes(about: &About, lang: Lang) -> String {
          - `weight`: `major` for a turning point, or a discussion or dispute many took \
          part in or that ran long — even with no decision at its end; `medium` for a \
          concrete decision, a plan with a time or place, a notable disagreement, \
-         something published; `minor` for routine logistics.\n\
+         something published, and how it was received; `minor` for routine logistics. \
+         Jokes, banter and \
+         guessing are `minor` however many joined in, unless they led to something \
+         done. Something the group agreed to do together — everyone posting the same \
+         thing, a reply to what the press wrote — is at least `medium`, even when it \
+         began as a joke. Many reactions on a message mean the room cared about it: \
+         weigh that.\n\
          - `ids`: the most informative messages the note rests on, at most 10 — for a \
-         discussion, each named person's own message stating their position.\n\
-         A quiet stretch may have few notes; a busy one many. {lang}\n\
+         discussion, each named person's own message stating their position. Copy each \
+         id from the start of a line that itself says what the note says; never an id \
+         from a line nearby.\n\
+         A quiet stretch may have few notes; a busy one many.\n\
+         {lang} This holds for the story and for every note{not_english}.\n\
          Output only the JSON object.",
         of = about.of(),
         lang = language(lang),
+        // Notes drifted into English, the language of these instructions (2026-11-28).
+        not_english = if lang == Lang::English {
+            ""
+        } else {
+            " — these instructions are in English, the notes are not"
+        },
     )
 }
 
@@ -157,8 +189,15 @@ pub fn headings(lang: Lang) -> &'static str {
     }
 }
 
-/// The summary itself. `from_notes` says whether it reads notes or messages.
-pub fn final_text(about: &About, length: Length, lang: Lang, from_notes: bool) -> String {
+/// The summary itself. `from_notes` says whether it reads notes or messages;
+/// `bullets` is the most a Brief may write.
+pub fn final_text(
+    about: &About,
+    length: Length,
+    lang: Lang,
+    from_notes: bool,
+    bullets: usize,
+) -> String {
     let input = if from_notes {
         format!(
             "notes taken from the messages, one per line: `- YYYY-MM-DD [weight] what happened \
@@ -170,11 +209,14 @@ pub fn final_text(about: &About, length: Length, lang: Lang, from_notes: bool) -
         format!("the messages themselves. {READING}")
     };
     let cite = "After each claim, cite the messages it rests on as [#id] or [#id, #id], at \
-                most three ids, taken from the input exactly.";
+                most three ids, taken from the input exactly — square brackets, never \
+                parentheses. A claim you cannot cite, leave out.";
     // ReVision's day and week entries: what mattered most first, and a
     // discussion counts as mattering even when nothing was decided.
     let weigh = "What matters most: decisions, conflicts and long discussions — even ones \
-                 that ended without a decision — actions, and anything published.";
+                 that ended without a decision — actions, and anything published and how it \
+                 was received. An instruction or warning to the whole group, and a message \
+                 with many reactions, matter even when they are one line.";
     let shape = match length {
         Length::Short => format!(
             "Write ONE paragraph of 3 to 6 sentences: the most important things that \
@@ -194,19 +236,36 @@ pub fn final_text(about: &About, length: Length, lang: Lang, from_notes: bool) -
         // A catch-up: read by someone who was away, beside the same for other
         // chats, so the gist comes first and stands alone.
         Length::Brief => format!(
-            "This is a catch-up for someone who was away. First write ONE line in bold, \
+            "This is a catch-up for someone who was away. If nothing of substance happened \
+             — only banter, memes, or links shared without a word on them — write only ONE \
+             line in bold saying so, and stop. Otherwise first write ONE line in bold, \
              `**like this**`: what mattered most, in one sentence, with no citation. Then 2 to \
-             6 bullet points starting with `- `, most important first, each one concrete \
+             {bullets} bullet points starting with `- `, most important first, each one concrete \
              thing: what happened or was decided, who, and how it ended or what is still \
-             open. {weigh} Fewer bullets when little happened; when nothing of substance \
-             happened, say so in the bold line and write no bullets. No headings. {cite}"
+             open. Each bullet is a different matter: never two bullets about the same \
+             proposal, event or dispute — its start, the reactions, any vote and how it \
+             ended all go in its one bullet. Before writing a bullet, check: does an earlier \
+             bullet name the same person's proposal, the same document or the same dispute? \
+             Then put it there instead. When several things happened, each of the biggest \
+             gets a bullet before anything smaller, and a later matter — something from the \
+             evening, after the day's main dispute — is not crowded out by more about that \
+             dispute. {weigh} A poll put to the group is a matter of its own: say what it \
+             asked, and its result only if the input gives it. Fewer bullets when little \
+             happened. No headings. {cite}"
         ),
     };
     format!(
         "You summarise what happened in {of} {span}. You get {input}\n\n{shape}\n\
          Name people as written, and give each person's position only as the input shows \
-         it. Say something was decided or agreed only where the input says so; a proposal \
-         or an appeal is told as who proposed or asked for what. Cite for each claim the \
+         it; say who wrote a message by the name on its own line, never by a name nearby. \
+         A nickname, abbreviation or slang word you do not know stays as written: never \
+         expand or guess it. Jokes, banter, memes, greetings and birthdays are not worth \
+         a point unless they led to something done. A joke or a sarcastic line is not a \
+         proposal: the replies and reactions around it show which it was. Say something was decided or agreed only where the input says so; a proposal \
+         or an appeal is told as who proposed or asked for what — asking for a proposal to \
+         be withdrawn is not withdrawing it. Keep who did what to whom: a candidate \
+         proposed to a meeting or body holds no post in it, and a group is named as the \
+         input names it, never as another group. Cite for each claim the \
          messages that say it, not ones beside them. Keep apart things with similar names \
          — say which group, meeting or document \
          you mean. Mention a date only where the order matters. Only what the \
@@ -351,6 +410,57 @@ pub fn overview(about: &About, lang: Lang) -> String {
     )
 }
 
+/// ReVision's `prompts/speech_merge.md` (0419dc7), word for word: two
+/// transcripts of one recording into one (`speech::stitch`).
+pub fn speech_merge(speech_lang: &str) -> String {
+    format!(
+        "# Stitch two transcripts of one recording\n\n\
+         You get two transcripts of the same recording in {speech_lang}, written by two \
+         different speech-to-text programs.\n\
+         Each makes its own mistakes: one may mishear words into nonsense or into a \
+         neighbouring language's forms, the other\n\
+         may drop short words. Version A comes line by line, each line starting with its \
+         number in brackets; Version B is\n\
+         running text. Write each line of Version A again as it was most likely said.\n\n\
+         - Where the two agree, keep that text.\n\
+         - Where they differ, choose, phrase by phrase, the version that makes sense in its \
+         sentence and in the whole talk.\n\
+         - Use only words found in one of the two versions. Don't add, guess, rephrase, \
+         correct grammar or tidy the speech.\n\
+         - Where the two differ only in the form or spelling of the same word, write the \
+         form standard in {speech_lang}.\n\
+         - Keep each line's words on that line; a word of Version B that falls between two \
+         lines goes on the nearer one.\n\
+         - A line may start with a speaker mark (\"S1:\", \"S2:\"): keep it.\n\
+         - Latin script.\n\n\
+         Output only the JSON object: `lines`, one entry per line of Version A, in order: \
+         `line` (its number) and `text`."
+    )
+}
+
+/// The stitched lines: ReVision's `MERGE_SCHEMA`.
+pub fn speech_merge_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["lines"],
+        "properties": {
+            "lines": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["line", "text"],
+                    "properties": {
+                        "line": { "type": "integer" },
+                        "text": { "type": "string" }
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// The notes' shape. `maxItems` everywhere: without a cap Gemma has been
 /// seen to loop on an id list ("487, 488, 489, …") until it hit the answer
 /// limit.
@@ -376,7 +486,9 @@ fn notes_only_schema() -> Value {
         "properties": {
             "notes": {
                 "type": "array",
-                "maxItems": 40,
+                // 40 let a chaotic stretch come back as a note per joke
+                // (2026-11-26, ЦМШ); 25 makes the model merge.
+                "maxItems": 25,
                 "items": {
                     "type": "object",
                     "additionalProperties": false,

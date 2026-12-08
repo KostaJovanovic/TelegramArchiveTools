@@ -322,6 +322,7 @@ fn request<'a>(
         lang: Lang::English,
         from: NaiveDate::from_ymd_opt(2024, 12, 1).unwrap(),
         to: NaiveDate::from_ymd_opt(2024, 12, 31).unwrap(),
+        words: &[],
     }
 }
 
@@ -704,23 +705,55 @@ fn by_topic_writes_each_topic_and_an_overview_above_them() {
         vec![None, Some("General".into()), Some("Media".into())]
     );
     assert!(events.contains(&Event::Section(Some("Media".into()))));
+    let content = |call: usize, at: usize| {
+        fake.chats()[call]
+            .pointer(&format!("/messages/{at}/content"))
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // The quieter topic is written first.
+    assert!(content(0, 0).contains("the topic \"Media\""));
     // A topic's lines carry no tag: its name is in the prompt instead.
-    let user = fake.chats()[0]
-        .pointer("/messages/1/content")
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
+    let user = content(1, 1);
     assert!(!user.contains("[General]"));
-    let system = fake.chats()[0]
-        .pointer("/messages/0/content")
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
+    let system = content(1, 0);
     assert!(system.contains("the topic \"General\""), "{system}");
+    // Read whole, a topic reads no other's summary.
+    assert!(!user.contains("Elsewhere in the group"));
     // The overview cites nothing.
     assert!(!s.sections[0].text.contains("[#"));
+}
+
+#[test]
+fn a_topic_read_from_notes_reads_the_quieter_topics_summaries_first() {
+    let fake = Fake::start(6_000);
+    // Each topic too big for one call.
+    let rows = chat(12, 40);
+    let topics = topics();
+    let (out, _) = run(
+        &fake,
+        &request(&rows, &topics, Length::Detailed, true),
+        &Cache::none(),
+    );
+    out.unwrap();
+    let finals: Vec<String> = fake
+        .chats()
+        .iter()
+        .filter(|c| c.get("response_format").is_none())
+        .filter_map(|c| Some(c.pointer("/messages/1/content")?.as_str()?.to_string()))
+        .filter(|u| u.contains("Notes:"))
+        .collect();
+    assert!(finals.len() >= 2, "both topics from notes");
+    assert!(
+        !finals[0].contains("Elsewhere in the group"),
+        "the first reads none"
+    );
+    let (context, own) = finals[1].split_once("\n---\n").expect("context first");
+    assert!(context.starts_with("Elsewhere in the group") && context.contains("### "));
+    assert!(!context.contains("[#"), "its citations are taken out");
+    assert!(own.trim_start().starts_with("Notes:"));
 }
 
 #[test]

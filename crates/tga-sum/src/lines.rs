@@ -20,6 +20,14 @@ use tga_notes::Row;
 /// enough that one copy-paste cannot eat a part.
 pub const TEXT_CHARS: usize = 1500;
 
+/// What an older message a reply answers said, past this, is cut: enough to
+/// say what the reply is about, not a second copy of the message.
+pub const EARLIER_CHARS: usize = 200;
+
+/// What a voice message or video says, past this, is cut: some five minutes
+/// of speech. A message is never split, so a longer one is a part of its own.
+pub const SPEECH_CHARS: usize = 5000;
+
 /// The text read off a photo past this is cut: ReVision's `OCR_CAP`.
 pub const PHOTO_CHARS: usize = 1500;
 
@@ -77,7 +85,12 @@ pub fn line(row: &Row, topic: Option<&str>) -> String {
         return s;
     }
     if let Some(re) = row.re {
-        s.push_str(&format!(" (re #{re})"));
+        if row.re_text.is_empty() {
+            s.push_str(&format!(" (re #{re})"));
+        } else {
+            let earlier = flat(&row.re_text, EARLIER_CHARS).replace('"', "'");
+            s.push_str(&format!(" (re #{re}, earlier: \"{earlier}\")"));
+        }
     }
     s.push(':');
     let text = flat(&row.text, TEXT_CHARS);
@@ -117,6 +130,12 @@ pub fn line(row: &Row, topic: Option<&str>) -> String {
             s.push_str(&format!(" [{kind} \"{}\"]", flat(&row.file, 200)));
         }
     }
+    if !row.speech_text.is_empty() {
+        s.push_str(&format!(
+            " [speech: {}]",
+            flat(&row.speech_text, SPEECH_CHARS)
+        ));
+    }
     for page in &row.pages {
         s.push_str(&page_part(page));
     }
@@ -134,6 +153,7 @@ pub fn trivial(row: &Row) -> bool {
     if row.service.is_some()
         || row.doc.is_some()
         || !row.photo_text.is_empty()
+        || !row.speech_text.is_empty()
         || !row.pages.is_empty()
     {
         return false;
@@ -212,6 +232,28 @@ mod tests {
         assert_eq!(
             line(&r, None),
             "#7 09:20 Marko (re #3): da, slažem se [photo] (4 reactions)"
+        );
+    }
+
+    #[test]
+    fn a_reply_to_an_older_message_quotes_it_short() {
+        let mut r = row(8, "2024-12-02 09:21", "Ana", "ko drži?");
+        r.re = Some(2);
+        r.re_text = format!("Marko: da li znamo \"čiji\" je mejl {}", "x".repeat(300));
+        let l = line(&r, None);
+        assert!(l.starts_with("#8 09:21 Ana (re #2, earlier: \"Marko: da li znamo 'čiji' je mejl"));
+        assert!(l.ends_with("…\"): ko drži?"), "{l}");
+    }
+
+    #[test]
+    fn a_recording_carries_what_was_said() {
+        let mut r = row(9, "2024-12-02 09:30", "Ana", "");
+        r.media = "voice_message".into();
+        r.speech_text = "Sutra u podne\nispred Rektorata".into();
+        assert!(!trivial(&r));
+        assert_eq!(
+            line(&r, None),
+            "#9 09:30 Ana: [voice message] [speech: Sutra u podne ispred Rektorata]"
         );
     }
 

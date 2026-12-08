@@ -467,6 +467,7 @@ struct Prepared {
     /// The chat's last 24 hours: what was sent after this.
     after: Option<i64>,
     unread_photos: usize,
+    words: Vec<tga_sum::Word>,
 }
 
 const CANCELLED: &str = "cancelled";
@@ -563,6 +564,7 @@ fn run(
             lang: options.lang,
             from: p.from,
             to: p.to,
+            words: &p.words,
         };
         let cache = Cache::at(&p.home.join("analysis").join("summaries").join("cache"));
         let summary = match tga_sum::summarise(&client, &request, &cache, cancel, &mut |e| {
@@ -797,7 +799,9 @@ fn finish(
         summary::read_links(chat, &mut rows, lang, cancel, say)?;
     }
     let unread_photos = if server.photos {
-        summary::read_photos(chat, &mut rows, server, keeper, cancel, say)?
+        let unread = summary::read_photos(chat, &mut rows, server, keeper, cancel, say)?;
+        summary::read_speech(chat, &mut rows, server, keeper, cancel, say)?;
+        unread
     } else {
         0
     };
@@ -812,6 +816,7 @@ fn finish(
         to,
         after,
         unread_photos,
+        words: chat.words_with(server.revision.as_deref()),
     }))
 }
 
@@ -1039,6 +1044,8 @@ mod tests {
             launch: None,
             photos: false,
             ocr: None,
+            whisper: None,
+            revision: None,
             links: false,
         }
     }

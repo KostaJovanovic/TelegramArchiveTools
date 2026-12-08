@@ -46,6 +46,11 @@ pub struct Row {
     pub text: String,
     /// The message this answers.
     pub re: Option<i64>,
+    /// What the message this answers said — `name: text`, shortened — when a
+    /// summary reads this message without it, because it is older than the
+    /// range. Context for the model, never a citation. The digest neither
+    /// fills nor writes it.
+    pub re_text: String,
     pub media: String,
     /// The name the sender gave the attached file, whatever it is — so a
     /// spreadsheet or an archive nothing here can open is still *named* to a
@@ -58,6 +63,10 @@ pub struct Row {
     /// The text in the message's photo, when something read it: a summary's
     /// OCR (`tga-sum`). The digest neither fills nor writes it.
     pub photo_text: String,
+    /// What was said in the message's voice message or video, when a
+    /// summary's Whisper wrote it down (`tga-sum`). The digest neither fills
+    /// nor writes it.
+    pub speech_text: String,
     /// The pages the message linked, when a summary fetched them
     /// (`tga-links`). The digest neither fills nor writes it.
     pub pages: Vec<Page>,

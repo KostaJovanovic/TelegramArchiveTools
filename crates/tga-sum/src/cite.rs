@@ -147,10 +147,68 @@ fn runaway(from: &str, known: &HashSet<i64>) -> Option<(Vec<i64>, usize, bool)> 
 }
 
 /// The ids a bracket's inside cites, or `None` when it is not a citation:
-/// `#1, #2` always, `1, 2` only when every one of them is `known`.
+/// `#1, #2` always, `1, 2` when every one of them is `known` — or when one
+/// is and all are five digits or more, which no year or footnote is
+/// (`[88800, 88802, 88863]`, one of them never given: 2026-12-08, ЦМШ).
 fn ids_in(inside: &str, known: &HashSet<i64>) -> Option<Vec<i64>> {
     let (ids, marked) = parse(inside)?;
-    (marked || ids.iter().all(|id| known.contains(id))).then_some(ids)
+    let ids_only = ids.iter().any(|id| known.contains(id)) && ids.iter().all(|id| *id >= 10_000);
+    (marked || ids_only || ids.iter().all(|id| known.contains(id))).then_some(ids)
+}
+
+/// Citations written in shapes the prompt did not ask for, as `[#…]`, for
+/// [`clean`] to check: `{#1}`, `[<1, 2]`, and a bare run `#1, #2` outside
+/// any bracket when one of its ids is `known` ("tačka #1" is no citation).
+/// Unrecognised, they reached the reader unchecked and unclickable
+/// (2026-12-08, ЦМШ: 4 of 8 runs). On a finished text — a stream shows them
+/// as written until the text is saved.
+pub fn loose(text: &str, known: &HashSet<i64>) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut rest = text;
+    // Inside a bracket the model wrote itself, where `#1, #2` is already one.
+    let mut open = false;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        // `{#1}` and `[<1]`: a bracket whose inside is a citation.
+        if c == '{' || (c == '[' && after.starts_with('<')) {
+            let inside = after.trim_start_matches('<');
+            let close = if c == '{' { '}' } else { ']' };
+            if let Some(end) = inside.find(close) {
+                if !inside[..end].is_empty() && parse(&inside[..end]).is_some() {
+                    out.push('[');
+                    out.push_str(&inside[..end]);
+                    out.push(']');
+                    rest = &inside[end + 1..];
+                    continue;
+                }
+            }
+        }
+        // `#1, #2` outside a bracket.
+        if c == '#' && !open && after.starts_with(|d: char| d.is_ascii_digit()) {
+            let run = citing(rest);
+            let run = run.trim_end_matches([',', ' ']);
+            if parse(run)
+                .is_some_and(|(ids, marked)| marked && ids.iter().any(|id| known.contains(id)))
+            {
+                if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                    out.push(' ');
+                }
+                out.push('[');
+                out.push_str(run);
+                out.push(']');
+                rest = rest[run.len()..].trim_start_matches(',');
+                continue;
+            }
+        }
+        match c {
+            '[' => open = true,
+            ']' | '\n' => open = false,
+            _ => {}
+        }
+        out.push(c);
+        rest = after;
+    }
+    out
 }
 
 /// The numbers in a bracket's inside, each with or without its `#`, and
@@ -446,6 +504,32 @@ mod tests {
         assert_eq!(f.push(", #10, #10"), "");
         assert_eq!(f.push("] and"), " and");
         assert_eq!(f.finish(), "");
+    }
+
+    /// **Citations in other shapes** (2026-12-08, ЦМШ): `{#…}`, `[<…]`, a
+    /// bare `#…` run after the sentence, and bare ids one of which was never
+    /// given. Each reached the reader as plain text, unchecked.
+    #[test]
+    fn a_citation_in_another_shape_is_checked_and_written_as_one() {
+        let k: HashSet<i64> = [88672, 88675, 88800, 88802, 88762].into_iter().collect();
+        let fix = |t: &str| clean(&loose(t, &k), &k);
+        assert_eq!(fix("Podelio je {#88672}."), "Podelio je [#88672].");
+        assert_eq!(fix("Rekao je [<88762]."), "Rekao je [#88762].");
+        assert_eq!(
+            fix("Plate.#88672, #88675, #99999,"),
+            "Plate. [#88672, #88675]"
+        );
+        assert_eq!(
+            fix("Usvojeno [88800, 88802, 88863]."),
+            "Usvojeno [#88800, #88802]."
+        );
+        // What was right stays right, and no citation is made of a number.
+        assert_eq!(fix("A [#88672, #88675] b."), "A [#88672, #88675] b.");
+        assert_eq!(
+            fix("Tačka #1, {x}, [<b], [2022]."),
+            "Tačka #1, {x}, [<b], [2022]."
+        );
+        assert_eq!(fix("Godina [2022, 88800]."), "Godina [2022, 88800].");
     }
 
     #[test]

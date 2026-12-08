@@ -496,10 +496,19 @@ chat beside its database that only a saved brief moves. What must hold:
   folder, lists its models in a dropdown (`summary_model`, relative to the
   folder; empty or gone → `server::default_model`, the first Gemma), and
   carries a short *How to add a model* whose long version is
-  `docs/MODELS.md`. Keep those two in step. Nothing looks for ReVision's
-  folder any more (2026-10-15, the account holder's ask, which reverses the
-  earlier one to share ReVision's). Its numbers stay: the options and sizes
-  were measured there.
+  `docs/MODELS.md`. Keep those two in step. The models are not looked for
+  in ReVision's folder (2026-10-15, the account holder's ask). Two things
+  are shared on purpose, both found beside the models folder when it is
+  ReVision's `models` and skipped when it is not: its **Whisper**
+  (`tga_sum::speech`, `<models>\..\tools\whisper-venv`) and its
+  **glossary** (`summary::revision_words`: the open project whose
+  `groups.json` names the chat's title, its `edits.json` words and its
+  `organisations.csv` short names, read only), beside the chat's own
+  `words.txt` — 2026-11-27/28, the account holder's ask: one glossary for
+  both programs. Both are found through the models folder's parent, so
+  they need it to be ReVision's `models` (since 2026-12-08 a junction to
+  `J:\models`): pointed at `J:\models` itself, neither is found. Its numbers stay: the options and
+  sizes were measured there.
 - **Attach before start; never stop what we did not start — unless asked.** A
   Gemma, or the chosen file, already on the port is used; otherwise `Keeper` starts
   `llama-server` by absolute path with `CREATE_NO_WINDOW`, and the window

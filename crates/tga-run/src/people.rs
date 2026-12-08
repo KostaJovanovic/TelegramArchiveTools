@@ -518,6 +518,51 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
+/// The organisations in `dir`'s [`ORGS`] as words for a summary's model:
+/// each short name of 3+ letters (`ETF = Elektrotehnički fakultet, Beograd`),
+/// so a sender's faculty tag and "@etf" read as what they are. Not two-letter
+/// ones or other names: "pa", "Sport", "Pravo" are ordinary words. Missing
+/// or unreadable is none.
+pub fn org_words(dir: &Path) -> Vec<tga_sum::Word> {
+    let Ok(text) = std::fs::read_to_string(dir.join(ORGS)) else {
+        return Vec::new();
+    };
+    let mut rows = csv_rows(text.trim_start_matches('\u{feff}')).into_iter();
+    let Some(head) = rows.next() else {
+        return Vec::new();
+    };
+    let col = |name: &str| head.iter().position(|h| h.trim() == name);
+    let (name, city, short) = (col("name"), col("city"), col("short"));
+    let get = |row: &[String], at: Option<usize>| {
+        at.and_then(|i| row.get(i))
+            .map_or("", |s| s.trim())
+            .to_string()
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        let (name, city) = (get(&row, name), get(&row, city));
+        if name.is_empty() {
+            continue;
+        }
+        // shortcut: a short name several organisations share (PMF) means the
+        // first listed; say all of them if that misleads a summary.
+        let means = if city.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}, {city}")
+        };
+        for s in get(&row, short).split('|').map(str::trim) {
+            if s.chars().count() >= 3 {
+                out.push(tga_sum::Word {
+                    term: s.to_string(),
+                    means: means.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// The organisations a name names, as indexes into `orgs`: each form as a
 /// whole word in any case, and a match inside a longer one does not count
 /// ("Pravni" inside "Pravni Novi Sad").
@@ -595,6 +640,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn an_organisations_short_names_of_three_letters_are_words() {
+        let dir = temp("tga-run-org-words");
+        std::fs::write(
+            dir.join(ORGS),
+            "\u{feff}id,name,kind,parent,city,country,short,other_names\r\n\
+             etf,Elektrotehnički fakultet,faculty,ub,Beograd,Srbija,ETF|EF,Elektrotehnika\r\n\
+             x,\"Fakultet, s zarezom\",faculty,,,Srbija,FSZ,\r\n",
+        )
+        .unwrap();
+        let lines: Vec<String> = org_words(&dir)
+            .iter()
+            .map(|w| format!("{} = {}", w.term, w.means))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "ETF = Elektrotehnički fakultet, Beograd",
+                "FSZ = Fakultet, s zarezom"
+            ]
+        );
+        assert!(org_words(&dir.join("none")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

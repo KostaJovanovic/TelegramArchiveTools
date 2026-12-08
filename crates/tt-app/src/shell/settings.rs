@@ -601,11 +601,12 @@ impl Shell {
         let photos = switch(
             ui,
             "summary_photos",
-            "Read text in photos",
+            "Read photos and recordings",
             self.settings.summary_photos,
             true,
-            "PaddleOCR-VL, if it is in the models folder, reads the days' photos first, \
-             then makes way for the model.",
+            "PaddleOCR-VL, if it is in the models folder, reads the days' photos first; \
+             ReVision's Whisper, if it is beside the models folder, writes down the voice \
+             messages and videos. Each makes way for the model.",
             &p,
         );
         let links = switch(

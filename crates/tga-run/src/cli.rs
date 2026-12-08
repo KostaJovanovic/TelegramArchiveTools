@@ -541,6 +541,7 @@ pub(crate) fn digest_row(
         },
         text: msg.text.clone(),
         re: msg.reply_to,
+        re_text: String::new(),
         media: msg.media.clone(),
         file: msg.file_name.clone(),
         doc: attachment(export, msg, stored),
@@ -550,6 +551,7 @@ pub(crate) fn digest_row(
             Some(msg.reaction_total())
         },
         photo_text: String::new(),
+        speech_text: String::new(),
         pages: Vec::new(),
     }
 }

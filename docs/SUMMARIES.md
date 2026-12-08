@@ -197,6 +197,138 @@ What changed from the plan below while building it:
   notes. The final prompt tells the summary as the stories do and cites only
   from the notes. Citations stay: Gemma still errs, and the source is how
   that is caught. `prompt::VERSION` 7. Not measured; judged on real chats.
+- **A sweep on ЦМШ's last 12 hours (2026-11-26, the account holder's
+  permission for that chat).** A catch-up Brief by topic, 485 messages,
+  scored against a reading by Claude: 16 facts a catch-up should carry and 5
+  traps. Fourteen runs; v0.156 run beside it as the baseline. What changed:
+  - **A topic with a document is never quiet.** The reports topic is two
+    messages a day, and was named on the "Ostale teme" line with both
+    reports unread.
+  - **The chat's words** (`tga_sum::words`, `tga_run::summary::WORDS`):
+    `words.txt`, `TERM = meaning`, in the chat's folder and the one above;
+    only the words a call's input uses are sent, matched across Cyrillic and
+    Latin. Without them "KZM" was an election, "izborni kolačići" (v0.156),
+    and a nickname became "Čelnik". Seeded from ReVision's Words.
+  - **A reply to an older message carries it**: `(re #id, earlier: "name:
+    text")`, 200 characters, never citable (`Row::re_text`). "Who holds it?"
+    replied to a message before the window and was read as who holds the
+    press conference; with the parent it reads right.
+  - **Prompt rules, each from an error seen more than once:** Serbian letters
+    only (Polish ż ł and a Czech ř appeared); citations in square brackets;
+    a message's author is the name on its own line; a nickname or
+    abbreviation not known stays as written; jokes and banter are minor and a
+    sarcastic line is not a proposal; many reactions or a warning to the whole
+    group matter; a published thing and how it was received is medium; a
+    question is about what was said just before it; an uncited claim is left
+    out; a Brief's bullet is one matter (three bullets went to one event).
+  - **Not changed: temperature.** Notes at 0.5, 0.7 and 1.0, and the final
+    text at 0.5 against 1.0, could not be told apart over these runs; an
+    approval read off a long list (Arena TV) went wrong at both. Gemma's
+    own 1.0 stays.
+  - **Still wrong in most runs:** an accreditation question in one topic,
+    answering a mailing-list exchange in another, is tied to an event earlier
+    in its own topic — by-topic splitting removes the context. A banter topic
+    still gets bullets. A photo's text was not read (the sweep ran no OCR).
+  - `prompt::VERSION` 8.
+- **The same over 24 hours (2026-11-26), against a fuller reading.** The
+  reference (`target\sweep\baseline24.md`, not committed: it quotes the chat)
+  was written with every photo looked at and every poll's payload read, so it
+  knows what Gemma could not. Eight runs. What changed:
+  - **A poll is on its line**: `[poll "question": answers, N voters]`
+    (`tga_run::summary::poll_text`). A poll's row had no text at all, so the
+    voting topic read as empty lines; "nevena filozofski student na kzm"
+    was invisible. Added in the summary's rows, not `digest_row`, whose
+    bytes the analyser's baseline holds.
+  - **Notes at most 25, not 40**, and a run of jokes or reactions on one
+    theme is one note: a chaotic evening came back as a note per joke, all
+    `minor`, and the final call rightly dropped them.
+  - **A Brief's bullet is one matter, spelled out**; one affair had taken
+    all six bullets of the busiest topic.
+  - **The chat's words decide nicknames**: "saja" (Saičić) and "Utisak"
+    (the TV show) were what Gemma lacked to read the evening's leak and an
+    accepted invitation.
+  - **Still wrong:** a fact named only in another topic ("ETF raspisao":
+    "@etf objavio vec???" read as the faculty calling the elections) is
+    the by-topic split again.
+- **Photos and speech, as ReVision (2026-11-27).** The sweep above first
+  ran without the OCR, which a summary never should: the press leak of the
+  candidate (#88909) is a screenshot. With it, both runs lead the Spam topic
+  with it. Speech is now heard too: **`tga_sum::speech` runs ReVision's
+  Whisper** (the account holder's choice — `whisper-large-v3` in
+  `<models>\..\tools\whisper-venv`, its `lib/whisper_run.py` carried
+  unchanged as `whisper_run.py`), after the photos and before Gemma, on the
+  same switch, kept in `cache\speech.json`. A recording lands in
+  `Row::speech_text` and on the line as `[speech: …]`, cut at
+  `lines::SPEECH_CHARS` = 5,000. Not yet ReVision's whole pass: no Serbian
+  fine-tune stitched in, no speaker labels. A recording over the export's
+  size limit is never stored, and is said as not downloaded.
+- **One glossary with ReVision (2026-11-28).** A summary, a catch-up and a
+  question read ReVision's words for the chat (its Blokade project: 80
+  abbreviations, 11 senders) and then the chat's own `words.txt` beside the
+  export, which holds only what ReVision lacks; the first to define a word
+  wins. The question box had no glossary before. Then, on the same
+  24-hour window (14 runs, a–r), prompt `VERSION` 9:
+  - **An `@name` is an account**: "@etf objavio vec???" made "ETF raspisao
+    izbore" in 9 of 10 runs; 1 of 4 after.
+  - **Something the group agreed to do together is at least `medium`**,
+    even as a joke: the evening's decoy-candidate posting now reaches the
+    notes as `medium` — and still loses to the day's dispute in a
+    six-bullet Brief, in every run.
+  - **A Brief's bullet checks the earlier ones** for the same proposal or
+    dispute, and a later matter is not crowded out: the dispute took 2
+    bullets in one run, 4 in the other.
+  - **A bold line after the bullets ends the answer** (`Bullets`): Gemma
+    once began a second summary there.
+  - **A poll without counts says "result not shown"**, and each poll is its
+    own vote. Still folded into the vote before it when a topic is small
+    enough to read in one call.
+- **Then the rest (2026-11-28, `VERSION` 10, runs s–v):**
+  - **Speech is ReVision's whole pass**: the Serbian Whisper's second
+    version, stitched by Gemma with its `speech_merge` prompt ("kresim se"
+    became "krećem se"), and pyannote's speaker marks `S1: ` (its
+    `diarize_run.py`, carried as `diarize_run.py`). A transcript is kept
+    under the setup that made it (`Whisper::setup`), so installing the
+    Serbian model or the speakers makes it again.
+  - **A topic read in more than 3 parts gets 8 bullets**, not 6
+    (`BUSY_BULLETS`): a seven-part day did not fit.
+  - **A poll is a matter of its own** in a Brief: the Nevena poll, in no
+    run before, in 3 of 4.
+  - **A demand is not its result; a candidate proposed to a body holds no
+    post in it**: Filološki "povukao" 0 of 4 (was 3 of 4).
+  - **A bullet given twice, word for word, is given once** (`Bullets`).
+  - **Other alphabets' letters become Serbian ones** in a Serbian text
+    ("Jasmiła"), as it streams.
+  - **Still wrong:** the evening's decoy-candidate posting stays a
+    `minor` note and out of every Brief; "ETF raspisao" in 2 of 4; notes
+    are now and then written in English, which the summary does not show.
+- **Other topics as context, organisations, citations (2026-12-08,
+  `VERSION` 11, runs w–z and 25a–d on the same window):**
+  - **Topics are written quietest first, and one read from notes reads the
+    others' finished sections first** (`elsewhere`, citations taken out, at
+    most 6,000 characters), shown busiest first as before. The reports
+    topic says Čupić called the elections; General only argues about it.
+    Given to every topic (w–z), "ETF raspisao" fell to 0 of 4, but a topic
+    read whole retold the others' matters and lost its own (Bakić/Utisak 0
+    of 4); given only to a topic read from notes (25a–d): "ETF raspisao" 1
+    of 4, Utisak 4 of 4, and the decoy-candidate posting in a Brief for the
+    first time (1 of 4). The rest moved within what four runs can tell.
+  - **The notes prompt says the story and notes are in the summary's
+    language**: other scripts' letters in 0 of 4 (Devanagari and Ethiopic
+    in 2 of 4 before).
+  - **Organisations are words**: each 3+ letter short name in ReVision's
+    `organisations.csv` (its project's, and People's beside the export),
+    after the glossaries, so "ETF" and a sender's "PMF" read as faculties.
+    Two-letter ones are not: "pa" is a word.
+  - **Citations in other shapes are checked** (`cite::loose`, on the saved
+    text): `{#1}`, `[<1]`, a bare `#1, #2` run after a sentence when one id
+    was given, and `[88800, 88863]` with one id never given (five digits or
+    more, which no year is). In 4 of 8 runs they reached the reader as
+    plain text, unchecked.
+  - **Speech is an extra, like the photos**: a Whisper that dies or will
+    not start keeps what it heard and the summary goes on; a stitching
+    error keeps the plain transcript. The runners start isolated (`-I -X
+    utf8`). Speaker marks checked on two senders' voice messages joined
+    into one file: `S1` at 0 s, `S2` at 29.1 s (the join at 29.4 s).
 - **ReVision's server is reported, and can be stopped (2026-10-15, the
   account holder's ask).** While the view is open and nothing of ours is on
   the port, it looks every 5 s at who listens there (`tt-app/src/holder.rs`:

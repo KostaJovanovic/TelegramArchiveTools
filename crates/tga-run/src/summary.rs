@@ -12,6 +12,7 @@
 //! counts and timings and never a message, the rule `tga-sum` holds for its
 //! own events.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,9 +78,127 @@ pub struct Chat {
     /// The folder the export's own outputs go in: the database's folder, or
     /// the export folder.
     pub home: PathBuf,
+    /// The chat's words ([`WORDS`]), for the model.
+    pub words: Vec<tga_sum::Word>,
+}
+
+/// The words a summary hands the model: `TERM = what it means`, one per
+/// line. In the chat's folder for that chat alone, and in the folder above
+/// (the export folder, beside `people.json`) for every chat in it; both are
+/// read, the chat's own first.
+pub const WORDS: &str = "words.txt";
+
+/// The words in `home` and the folder above it. A file that is missing or
+/// will not read is no words, never an error: the list only helps.
+pub fn words_for(home: &Path) -> Vec<tga_sum::Word> {
+    [Some(home), home.parent()]
+        .into_iter()
+        .flatten()
+        .filter_map(|d| std::fs::read_to_string(d.join(WORDS)).ok())
+        .flat_map(|t| tga_sum::words::parse(&t))
+        .collect()
+}
+
+/// ReVision's data folder, when the models folder is its `models` (the
+/// summaries share it): where its open projects keep their words.
+pub fn revision_beside(models: &Path) -> Option<PathBuf> {
+    let data = models.parent()?;
+    data.join("open").is_dir().then(|| data.to_path_buf())
+}
+
+/// The words ReVision's projects hold for a group titled `title`: one
+/// glossary for both programs (the account holder's ask, 2026-11-27).
+/// ReVision names a group by its chat's title, in each open project's
+/// `groups.json`, and keeps its words in `project\edits.json`. Read only;
+/// anything missing or unreadable is no words.
+pub fn revision_words(data: &Path, title: &str) -> Vec<tga_sum::Word> {
+    revision_projects(data, title)
+        .iter()
+        .flat_map(|p| revision_glossary(p))
+        .collect()
+}
+
+fn read_json(p: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+/// ReVision's open projects whose `groups.json` names a group titled `title`.
+fn revision_projects(data: &Path, title: &str) -> Vec<PathBuf> {
+    let mut projects: Vec<PathBuf> = std::fs::read_dir(data.join("open"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|project| {
+            read_json(&project.join("groups.json"))
+                .and_then(|g| g.get("groups")?.as_array().cloned())
+                .is_some_and(|g| {
+                    g.iter()
+                        .any(|t| t.as_str().map(str::trim) == Some(title.trim()))
+                })
+        })
+        .collect();
+    projects.sort();
+    projects
+}
+
+/// A ReVision project's words, by term.
+fn revision_glossary(project: &Path) -> Vec<tga_sum::Word> {
+    let Some(words) = read_json(&project.join("project").join("edits.json"))
+        .and_then(|e| e.get("words")?.as_object().cloned())
+    else {
+        return Vec::new();
+    };
+    let mut words: Vec<tga_sum::Word> = words.values().filter_map(revision_word).collect();
+    words.sort_by_key(|w| w.term.to_lowercase());
+    words
+}
+
+/// One of ReVision's words as a line for the model: `full: def`, as its
+/// `facts_lines` writes it; a sender's name says it is one.
+fn revision_word(w: &serde_json::Value) -> Option<tga_sum::Word> {
+    let field = |k: &str| w.get(k).and_then(|v| v.as_str()).unwrap_or("").trim();
+    let (term, full, def) = (field("term"), field("full"), field("def"));
+    let means = match (full.is_empty(), def.is_empty() || def == full) {
+        (true, true) => return None,
+        (false, true) => full.to_string(),
+        (true, false) => def.to_string(),
+        (false, false) => format!("{full}: {def}"),
+    };
+    let means = if field("kind") == "name" {
+        format!("the sender {term}, who is {means}")
+    } else {
+        means
+    };
+    (!term.is_empty()).then(|| tga_sum::Word {
+        term: term.to_string(),
+        means,
+    })
 }
 
 impl Chat {
+    /// The chat's own words, then ReVision's for it when `revision` is its
+    /// data folder ([`revision_beside`]).
+    /// Then the organisations' short names (ReVision's `{{facts}}` has them
+    /// too), from People's list beside the export and ReVision's project, after
+    /// every glossary so a glossary's meaning of a word wins.
+    pub fn words_with(&self, revision: Option<&Path>) -> Vec<tga_sum::Word> {
+        let mut words = self.words.clone();
+        let projects = revision
+            .map(|data| revision_projects(data, self.title()))
+            .unwrap_or_default();
+        for project in &projects {
+            words.extend(revision_glossary(project));
+        }
+        if let Some(export) = self.home.parent() {
+            words.extend(crate::people::org_words(export));
+        }
+        for project in &projects {
+            words.extend(crate::people::org_words(&project.join("project")));
+        }
+        words
+    }
+
     /// Read a database (the file, or a folder holding one) or a folder export.
     pub fn open(path: &Path, chat: Option<&str>) -> Result<Chat> {
         let database = tga_db::find(path);
@@ -103,6 +222,7 @@ impl Chat {
             export,
             people,
             stored,
+            words: words_for(&home),
             home,
         })
     }
@@ -204,22 +324,82 @@ impl Chat {
             .filter(|m| topic.is_none_or(|t| m.topic == t))
             .collect();
         picked.sort_by_key(|m| (m.when, m.id));
+        let ids: HashSet<i64> = picked.iter().map(|m| m.id).collect();
+        // A reply to something older than the range is read with a line of
+        // what it answers: in a catch-up's last hours that is most replies
+        // that matter, and without it "who holds it?" is about nothing.
+        let wanted: HashSet<i64> = picked
+            .iter()
+            .filter_map(|m| m.reply_to)
+            .filter(|re| !ids.contains(re))
+            .collect();
+        let parents: HashMap<i64, &tga_read::Msg> = if wanted.is_empty() {
+            HashMap::new()
+        } else {
+            self.export
+                .msgs
+                .iter()
+                .filter(|m| wanted.contains(&m.id))
+                .map(|m| (m.id, m))
+                .collect()
+        };
         picked
             .into_iter()
-            .map(|m| digest_row(&self.export, m, &self.people, self.stored.as_ref()))
+            .map(|m| {
+                let mut row = digest_row(&self.export, m, &self.people, self.stored.as_ref());
+                if let Some(p) = m.reply_to.and_then(|re| parents.get(&re)) {
+                    row.re_text = self.said(p);
+                }
+                // A poll's row had no text at all, so a voting topic read as
+                // empty lines. Here and not in `digest_row`: the digest's
+                // bytes are the analyser's baseline.
+                if let Some(poll) = &m.poll {
+                    row.text = format!("{} {}", poll_text(poll), row.text)
+                        .trim_end()
+                        .to_string();
+                }
+                row
+            })
             .collect()
+    }
+
+    /// `name: text` of a message, for the line of a reply to it.
+    fn said(&self, m: &tga_read::Msg) -> String {
+        let who = self.people.name_of(&self.people.key_of(m));
+        let what = if m.text.trim().is_empty() {
+            format!(
+                "[{}]",
+                if m.media.is_empty() {
+                    "message"
+                } else {
+                    &m.media
+                }
+            )
+        } else {
+            m.text.clone()
+        };
+        format!("{who}: {what}")
     }
 
     /// The photos among `rows`: the row each is on, a name for the picture
     /// that holds across runs, and where its bytes are. A folder export's
     /// photo is a file on disk; a database's is a stored blob.
     fn pictures(&self, rows: &[tga_notes::Row]) -> Vec<(usize, String, Picture)> {
+        self.files_of(rows, &["photo"])
+    }
+
+    /// The voice messages and videos among `rows`, as [`Chat::pictures`].
+    fn recordings(&self, rows: &[tga_notes::Row]) -> Vec<(usize, String, Picture)> {
+        self.files_of(rows, &tga_sum::speech::KINDS)
+    }
+
+    fn files_of(&self, rows: &[tga_notes::Row], kinds: &[&str]) -> Vec<(usize, String, Picture)> {
         let at: std::collections::HashMap<i64, usize> =
             rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
         let mut out = Vec::new();
         for m in &self.export.msgs {
             let Some(&row) = at.get(&m.id) else { continue };
-            if m.media != "photo" {
+            if !kinds.contains(&m.media.as_str()) {
                 continue;
             }
             let on_disk = (!m.file.is_empty())
@@ -280,6 +460,33 @@ enum Picture {
 /// Photos read for one OCR call's worth of progress, and saved between: a
 /// stopped run keeps what it read.
 const PHOTO_BATCH: usize = 40;
+
+/// `[poll "question": a / b / c, 77 voters]`, with each answer's count when
+/// the export has one (an anonymous poll's are all 0, so none are shown).
+fn poll_text(poll: &tga_read::Poll) -> String {
+    let counted = poll.answers.iter().any(|a| a.voters > 0);
+    let answers: Vec<String> = poll
+        .answers
+        .iter()
+        .map(|a| {
+            if counted {
+                format!("{} ({})", a.text, a.voters)
+            } else {
+                a.text.clone()
+            }
+        })
+        .collect();
+    let closed = if poll.closed { ", closed" } else { "" };
+    // Without counts the line said nothing of a result, and a poll read as
+    // part of the vote before it (2026-11-28, ЦМШ).
+    let shown = if counted { "" } else { ", result not shown" };
+    format!(
+        "[poll \"{}\": {}, {} voters{closed}{shown}]",
+        poll.question,
+        answers.join(" / "),
+        poll.total_voters
+    )
+}
 
 /// The OCR model's file name, which the readings are kept under.
 fn file_name(path: &Path) -> String {
@@ -705,6 +912,12 @@ pub struct Server {
     /// The OCR to read them with, on the same port: `None` when its files
     /// were not found beside the model.
     pub ocr: Option<Launch>,
+    /// ReVision's Whisper, to write down the range's voice messages and
+    /// videos when `photos` is on: `None` when it was not found.
+    pub whisper: Option<tga_sum::speech::Whisper>,
+    /// ReVision's data folder, whose words for the chat join the chat's own
+    /// ([`revision_beside`]): `None` when there is no ReVision beside.
+    pub revision: Option<PathBuf>,
     /// Whether to read the pages the range's messages linked first: the one
     /// switch that lets a summary go out to the internet.
     pub links: bool,
@@ -730,6 +943,9 @@ pub struct Finished {
     /// Photos in the range whose text could not be read, and so is not in
     /// the summary: no OCR, or another program's model holding the card.
     pub unread_photos: usize,
+    /// Recordings in the range not written down, for the same reasons or
+    /// because Whisper failed on them.
+    pub unheard: usize,
 }
 
 /// A summary being written: its events, and the switch that stops it.
@@ -793,12 +1009,15 @@ fn write(
     }
     // The photos before Gemma: the card holds one model at a time, and the
     // OCR is the small one to load and unload.
-    let unread_photos = if server.photos {
-        read_photos(chat, &mut rows, server, keeper, cancel, &|s| {
-            tx.send(Progress::Step(s))
-        })?
+    let (unread_photos, unheard) = if server.photos {
+        let say = |s| tx.send(Progress::Step(s));
+        let unread = read_photos(chat, &mut rows, server, keeper, cancel, &say)?;
+        (
+            unread,
+            read_speech(chat, &mut rows, server, keeper, cancel, &say)?,
+        )
     } else {
-        0
+        (0, 0)
     };
     keeper
         .ensure(
@@ -817,6 +1036,7 @@ fn write(
             e => e.to_string(),
         })?;
     let topics = chat.topics();
+    let words = chat.words_with(server.revision.as_deref());
     let request = Request {
         chat: chat.title(),
         rows: &rows,
@@ -827,6 +1047,7 @@ fn write(
         lang: options.lang,
         from: options.from,
         to: options.to,
+        words: &words,
     };
     let cache = Cache::at(&chat.home.join("analysis").join("summaries").join("cache"));
     let summary = tga_sum::summarise(&client, &request, &cache, cancel, &mut |e| {
@@ -847,6 +1068,7 @@ fn write(
         document,
         summary,
         unread_photos,
+        unheard,
     })
 }
 
@@ -957,9 +1179,11 @@ fn answer(
                 let links = chat.links(&rows);
                 kept_pages(&pages_at(&chat.home), &mut rows, &links);
             }
+            kept_speech(chat, server.whisper.as_ref(), &mut rows);
             rows
         }
     };
+    let words = chat.words_with(server.revision.as_deref());
     let request = Request {
         chat: chat.title(),
         rows: &rows,
@@ -970,6 +1194,7 @@ fn answer(
         lang: options.lang,
         from: options.from,
         to: options.to,
+        words: &words,
     };
     let grounding = match grounding {
         Some(g) => g,
@@ -1015,7 +1240,7 @@ fn answer(
 /// extra, so an OCR that cannot be had is said and the summary goes on
 /// without them; only a stop ends the run. How many were left unread. `say`
 /// takes the narration, which names counts and never a message.
-pub(crate) fn read_photos(
+pub fn read_photos(
     chat: &Chat,
     rows: &mut [tga_notes::Row],
     server: &Server,
@@ -1096,6 +1321,177 @@ pub(crate) fn read_photos(
         count - todo.len()
     ));
     Ok(unread)
+}
+
+/// Put what was said in the range's voice messages and videos into their
+/// rows: what was written down before at once, the rest by ReVision's Whisper
+/// (`tga_sum::speech`). The card holds one model, so the model server this
+/// program started is stopped first — never another program's, which leaves
+/// the recordings unheard, said. Like the photos, an extra: only a stop ends
+/// the run. How many were left unheard.
+pub fn read_speech(
+    chat: &Chat,
+    rows: &mut [tga_notes::Row],
+    server: &Server,
+    keeper: &Keeper,
+    cancel: &AtomicBool,
+    say: &dyn Fn(String),
+) -> Result<usize, String> {
+    let recordings = chat.recordings(rows);
+    let missing = rows
+        .iter()
+        .filter(|r| tga_sum::speech::KINDS.contains(&r.media.as_str()))
+        .count()
+        .saturating_sub(recordings.len());
+    if missing > 0 {
+        say(format!(
+            "{missing} recordings not heard: not downloaded (over the export's size limit, or media off)"
+        ));
+    }
+    if recordings.is_empty() {
+        return Ok(0);
+    }
+    let count = recordings.len();
+    let Some(whisper) = &server.whisper else {
+        say(format!(
+            "{count} recordings not heard: no Whisper beside the models folder"
+        ));
+        return Ok(count);
+    };
+    let mut heard = speech_at(&chat.home);
+    let todo = kept_heard(&heard, &whisper.setup(), rows, recordings);
+    if todo.is_empty() {
+        return Ok(0);
+    }
+    let client = Client::new(server.port);
+    if !keeper.running() && client.healthy() {
+        say(format!(
+            "{} recordings not heard: another program's model server holds the card. \
+             Stop it in the Summaries view to hear them.",
+            todo.len()
+        ));
+        return Ok(todo.len());
+    }
+    keeper.stop();
+    let started = Instant::now();
+    let items: Vec<tga_sum::speech::Recording> = todo
+        .iter()
+        .filter_map(|(row, key, file)| {
+            Some(tga_sum::speech::Recording {
+                key: key.clone(),
+                bytes: chat.bytes(file)?,
+                suffix: suffix_of(&rows[*row].media),
+            })
+        })
+        .collect();
+    let mut lines = tga_sum::speech::transcribe_all(whisper, items, cancel, &mut |s| say(s))
+        .map_err(|e| e.to_string())?;
+    // Serbian speech has a second version: Gemma, which the summary loads
+    // next anyway, stitches the two. Without it the plain one stays.
+    let twice = lines.values().filter(|h| !h.alt.is_empty()).count();
+    if twice > 0 {
+        match keeper.ensure(
+            &client,
+            server.launch.as_ref(),
+            Want::Gemma,
+            cancel,
+            &mut |s| say(s),
+        ) {
+            Ok(_) => {
+                say(format!("Stitching {twice} Serbian transcripts"));
+                for h in lines.values_mut() {
+                    match tga_sum::speech::stitch(&client, h, cancel) {
+                        Ok(Some(stitched)) => h.lines = stitched,
+                        Ok(None) => {}
+                        Err(tga_sum::Error::Cancelled) => {
+                            return Err(tga_sum::Error::Cancelled.to_string())
+                        }
+                        // The plain transcripts stay: stitching only improves them.
+                        Err(e) => {
+                            say(format!("Serbian transcripts not stitched: {e}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(tga_sum::Error::Cancelled) => return Err(tga_sum::Error::Cancelled.to_string()),
+            Err(e) => say(format!("Serbian transcripts not stitched: {e}")),
+        }
+    }
+    let read: HashMap<String, String> = lines.into_iter().map(|(k, h)| (k, h.text())).collect();
+    let (mut with_text, mut unheard) = (0, 0);
+    for (row, key, _) in &todo {
+        match read.get(key) {
+            Some(text) => {
+                rows[*row].speech_text = text.clone();
+                with_text += usize::from(!text.is_empty());
+            }
+            None => unheard += 1,
+        }
+    }
+    heard.extend(read);
+    heard.save();
+    say(format!(
+        "Heard {} recordings in {:.0} s, {with_text} with speech; {} heard before",
+        todo.len() - unheard,
+        started.elapsed().as_secs_f64(),
+        count - todo.len()
+    ));
+    Ok(unheard)
+}
+
+/// What was heard before, into its rows; the recordings still to hear, with
+/// the key each will be kept under.
+fn kept_heard(
+    heard: &Readings,
+    setup: &str,
+    rows: &mut [tga_notes::Row],
+    recordings: Vec<(usize, String, Picture)>,
+) -> Vec<(usize, String, Picture)> {
+    let mut todo = Vec::new();
+    for (row, name, file) in recordings {
+        let key = Readings::key(setup, &name);
+        match heard.get(&key) {
+            Some(text) => rows[row].speech_text = text.to_string(),
+            None => todo.push((row, key, file)),
+        }
+    }
+    todo
+}
+
+/// Only what was heard before: a question and the command line start no
+/// Whisper.
+fn kept_speech(
+    chat: &Chat,
+    whisper: Option<&tga_sum::speech::Whisper>,
+    rows: &mut [tga_notes::Row],
+) {
+    let Some(whisper) = whisper else { return };
+    let recordings = chat.recordings(rows);
+    if !recordings.is_empty() {
+        kept_heard(&speech_at(&chat.home), &whisper.setup(), rows, recordings);
+    }
+}
+
+/// The suffix a recording is saved under for Whisper's decoder.
+fn suffix_of(media: &str) -> String {
+    match media {
+        "voice_message" => ".ogg",
+        "audio_file" => ".mp3",
+        _ => ".mp4",
+    }
+    .to_string()
+}
+
+/// The transcripts kept beside an export, in the photos' format.
+fn speech_at(home: &Path) -> Readings {
+    Readings::at(
+        &home
+            .join("analysis")
+            .join("summaries")
+            .join("cache")
+            .join("speech.json"),
+    )
 }
 
 /// Run as a command. `args` is what followed `summarise`.
@@ -1268,6 +1664,7 @@ pub fn run(args: Vec<String>, models: &Path) -> Result<()> {
             count - left.len()
         );
     }
+    kept_speech(&chat, tga_sum::speech::find(models).as_ref(), &mut rows);
     let never = AtomicBool::new(false);
     if links {
         read_links(&chat, &mut rows, lang, &never, &|s| eprintln!("  {s}"))
@@ -1282,6 +1679,7 @@ pub fn run(args: Vec<String>, models: &Path) -> Result<()> {
     }
 
     let topics = chat.topics();
+    let words = chat.words_with(revision_beside(models).as_deref());
     let request = Request {
         chat: chat.title(),
         rows: &rows,
@@ -1292,6 +1690,7 @@ pub fn run(args: Vec<String>, models: &Path) -> Result<()> {
         lang,
         from,
         to,
+        words: &words,
     };
     let cache = if cache {
         Cache::at(&chat.home.join("analysis").join("summaries").join("cache"))
@@ -1395,6 +1794,72 @@ pub fn run(args: Vec<String>, models: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revisions_words_are_read_for_the_groups_its_projects_hold() {
+        let data = std::env::temp_dir().join(format!("tga-run-revision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let models = data.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        assert_eq!(revision_beside(&models), None);
+        let project = data.join("open").join("blokade-1");
+        std::fs::create_dir_all(project.join("project")).unwrap();
+        std::fs::write(
+            project.join("groups.json"),
+            r#"{"root": "x", "groups": ["ЦМШ", "DHL"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("project").join("edits.json"),
+            r#"{"words": {
+                "a": {"term": "SSD", "full": "Svesrpski sastanak delegata", "def": "Svesrpski sastanak delegata", "kind": "abbr"},
+                "b": {"term": "mracnipesnik", "full": "Strahinja Filozofski", "def": "", "kind": "name"},
+                "c": {"term": "kostamasinski", "full": "", "def": "", "kind": "name"},
+                "d": {"term": "RJIL", "full": "Radna jedinica za informisanje", "def": "piše saopštenja", "kind": "abbr"}
+            }}"#,
+        )
+        .unwrap();
+        let data_dir = revision_beside(&models).unwrap();
+        let words = revision_words(&data_dir, "ЦМШ");
+        let lines: Vec<String> = words
+            .iter()
+            .map(|w| format!("{} = {}", w.term, w.means))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "mracnipesnik = the sender mracnipesnik, who is Strahinja Filozofski",
+                "RJIL = Radna jedinica za informisanje: piše saopštenja",
+                "SSD = Svesrpski sastanak delegata",
+            ]
+        );
+        assert!(revision_words(&data_dir, "another chat").is_empty());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_poll_reads_as_its_question_and_answers() {
+        let answer = |text: &str, voters| tga_read::PollAnswer {
+            text: text.into(),
+            voters,
+        };
+        let mut poll = tga_read::Poll {
+            question: "Govor".into(),
+            closed: false,
+            total_voters: 61,
+            answers: vec![answer("Da", 0), answer("Ne", 0)],
+        };
+        assert_eq!(
+            poll_text(&poll),
+            "[poll \"Govor\": Da / Ne, 61 voters, result not shown]"
+        );
+        poll.answers = vec![answer("Da", 40), answer("Ne", 21)];
+        poll.closed = true;
+        assert_eq!(
+            poll_text(&poll),
+            "[poll \"Govor\": Da (40) / Ne (21), 61 voters, closed]"
+        );
+    }
 
     /// The committed synthetic export, which names nobody, in a folder of its
     /// own.
