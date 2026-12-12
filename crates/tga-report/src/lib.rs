@@ -172,11 +172,7 @@ pub fn render(stats: &Stats, names: &Names, notes: &Notes, options: &Options) ->
         ("history", "Group history", sections::history(stats)),
         ("topics", "Topics", sections::topics(stats)),
         ("records", "Records", sections::records(stats)),
-        (
-            "notes",
-            "Notes",
-            sections::notes(stats, &notes.source, &options.source, &options.stamp),
-        ),
+        ("notes", "Notes", sections::notes(stats, &notes.source)),
     ];
     // The nav is built from what was written, so no link scrolls nowhere.
     let nav: Vec<(&str, &str)> = parts

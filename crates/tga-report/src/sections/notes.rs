@@ -5,7 +5,7 @@ use tga_stats::Stats;
 use super::*;
 use crate::charts::{esc, thousands};
 
-pub fn notes(stats: &Stats, events_note: &str, source: &str, stamp: &str) -> String {
+pub fn notes(stats: &Stats, events_note: &str) -> String {
     let talk = &stats.conversation;
     let folk = &stats.people;
     let mut lines: Vec<(&str, String)> = vec![
@@ -102,12 +102,7 @@ pub fn notes(stats: &Stats, events_note: &str, source: &str, stamp: &str) -> Str
         })
         .collect();
     format!(
-        "{}<ul class=\"records\">{rows}</ul>\
-         <p class=\"note\">Written by {} on {stamp} from \
-         <span class=\"num\">{}</span>. No part of this report contacted Telegram; \
-         it is derived entirely from the export on disk.</p></section>",
-        head("Notes", "how to read this", "notes"),
-        esc(source),
-        esc(&stats.export.root)
+        "{}<ul class=\"records\">{rows}</ul></section>",
+        head("Notes", "how to read this", "notes")
     )
 }
