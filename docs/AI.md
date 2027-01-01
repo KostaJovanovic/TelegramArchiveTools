@@ -118,7 +118,7 @@ The same folder as the sync. Offline. For each database whose report is older
 than the database, it writes into that database's own folder:
 
 - `report.html`: the full report, self-contained, for a person.
-- `analysis\digest.jsonl`: **the file for the model.** The whole chat, one
+- `analysis\digest.jsonl`: **the file for the model.** (In `analysis\chat-<id>\` when several databases share one folder.) The whole chat, one
   message per line, oldest first: `id`, `t` (local time, to the minute),
   `topic`, `who`, `text`, `re` (the id it replies to), `media`, `reactions`, a
   `service` action name, and for a document whose text could be read, `doc`

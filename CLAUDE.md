@@ -480,7 +480,8 @@ summarise` ask a local model what happened in a chat between two days.
 (`shell/catchup.rs`, `tga_run::catchup`): a brief of every Analysis chat with
 something new, where **"since the last catch-up" is counted in database
 updates** (`runs` + `first_seen`), never on the clock, with a bookmark per
-chat beside its database that only a saved brief moves. What must hold:
+chat beside its database that only a whole saved brief moves: not one with a
+failed part, nor one of fewer days than are unread. What must hold:
 
 - **Loopback only.** `tga_sum::Client` takes a port, never a host, and
   `server::arguments` drops any `--host`/`--port`/`-m` from the user's server
@@ -517,7 +518,8 @@ chat beside its database that only a saved brief moves. What must hold:
   `llama-server` by absolute path with `CREATE_NO_WINDOW`, and the window
   stops it after `summary_idle_minutes` **once the Summaries view is left**
   (a citation's trip to the Viewer is not leaving; while the view is open
-  `summaries_idle` keeps touching it) and on exit. Two copies of a 15 GB model
+  `summaries_idle` keeps touching it) and on exit; a job object ends it with
+  the program after a crash. Two copies of a 15 GB model
   do not fit the 16 GB card. Somebody else's server on the port is looked at
   every 5 s while the view is idle (`tt-app/src/holder.rs`: the TCP table's
   owning PID, its image path) and **reported** under the form — what it has
@@ -558,10 +560,11 @@ chat beside its database that only a saved brief moves. What must hold:
   is a credential), meeting rooms and payment pages are never fetched. Four
   sites at once, one request per host at a time, 2 s apart, 25 s timeout, 10
   MB a page. **Never this machine's network**: every hop, redirects
-  included, is resolved and refused if any address is loopback, private,
+  included, is checked, and a name's addresses as they are connected to
+  (`PublicOnly`, so no proxy): refused if any is loopback, private,
   link-local or CGNAT, since a message can link `127.0.0.1:8080`. A page
   lands in `Row::pages` and on the line as `[linked page "title" (site,
-  published day): text]`, cut at `lines::PAGE_CHARS` = 20,000 (ReVision's
+  published day): text]`, cut at `lines::PAGE_CHARS` = 20,000 a message (ReVision's
   `TEXT_CAP`). The narration names counts, never an address.
 - **Every document is explained on its own.** Below the summary, each
   document read in the range gets its own call (`prompt::document`): a
