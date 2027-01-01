@@ -38,10 +38,11 @@ use tgx_ui::tokens::{space, Palette};
 use super::chats::ROW_HEIGHT;
 use super::people::Asked;
 
-/// How wide the filter box is. **Fixed**, for the chat list's reason: a field
-/// stretched across the window advertises room for a sentence, and what goes
-/// in it is a word.
-const FILTER_W: f32 = 260.0;
+/// How wide the filter and the search box are. **Fixed**, for the chat list's
+/// reason: a field stretched across the window advertises room for a sentence,
+/// and what goes in it is a word. Narrower than there: two of them and two
+/// menus share one line, at the smallest window too.
+const FILTER_W: f32 = 170.0;
 
 /// The count column: wide enough for `1,486,313`.
 const COUNT_W: f32 = 80.0;
@@ -495,10 +496,13 @@ impl Analysis {
             if button(ui, &label, self.state.ready(), true, p).clicked() {
                 self.start(ctx);
             }
-            if running && button(ui, "Stop", !self.state.stopping, false, p).clicked() {
-                self.stop();
-            }
-            if button(
+            // Stop stands in for the button a run disables, so a narrow window
+            // still has room for the path.
+            if running {
+                if button(ui, "Stop", !self.state.stopping, false, p).clicked() {
+                    self.stop();
+                }
+            } else if button(
                 ui,
                 "One report for all",
                 self.state.ready_together(),
@@ -509,11 +513,6 @@ impl Analysis {
             .clicked()
             {
                 self.start_together(ctx);
-            }
-            if let Some(combined) = self.state.combined.clone() {
-                if button(ui, "Open combined", !running, false, p).clicked() {
-                    self.open_report(&combined);
-                }
             }
             ui.add_space(space::STEP);
             if button(ui, "People", !self.state.entries.is_empty(), false, p)
@@ -653,7 +652,7 @@ impl Analysis {
             ui.label(meta("Show", p));
             egui::ComboBox::from_id_salt("analysis-show")
                 .selected_text(text(self.state.show.label(), p))
-                .width(170.0)
+                .width(140.0)
                 .show_ui(ui, |ui| {
                     for option in Show::ALL {
                         ui.selectable_value(&mut self.state.show, option, text(option.label(), p));
@@ -662,7 +661,7 @@ impl Analysis {
             ui.label(meta("Sort", p));
             egui::ComboBox::from_id_salt("analysis-sort")
                 .selected_text(text(self.state.sort.label(), p))
-                .width(190.0)
+                .width(160.0)
                 .show_ui(ui, |ui| {
                     for option in Sort::ALL {
                         ui.selectable_value(&mut self.state.sort, option, text(option.label(), p));
@@ -675,7 +674,7 @@ impl Analysis {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let typed = ui.add(
                     field(&mut self.search, p)
-                        .hint_text("Search messages in every database…")
+                        .hint_text("Search all messages…")
                         .desired_width(FILTER_W),
                 );
                 let needle = self.search.trim();
@@ -896,6 +895,11 @@ impl Analysis {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(figure(self.state.selection_label(), p));
+                if let Some(combined) = self.state.combined.clone() {
+                    if action(ui, text("Open combined", p), !self.state.running).clicked() {
+                        self.open_report(&combined);
+                    }
+                }
             });
         });
     }
