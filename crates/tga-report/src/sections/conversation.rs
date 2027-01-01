@@ -101,14 +101,13 @@ pub fn conversation(stats: &Stats, names: &Names) -> String {
                     .who(st.key.clone())
             })
             .collect();
-        let all: i64 = talk.starters.iter().map(|s| s.count).sum();
         let first = &talk.starters[0];
         panel(
             "Who breaks the silence",
             &format!(
                 "<b>{}</b> opens {} of conversations.",
                 esc(&first.name),
-                share(first.count, all)
+                share(first.count, talk.sessions as i64)
             ),
             &format!("The first message after a gap of more than {gap}."),
             &charts::hbars(&rows, Some(0)),
