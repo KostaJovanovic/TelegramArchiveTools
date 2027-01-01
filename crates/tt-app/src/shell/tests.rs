@@ -1136,6 +1136,7 @@ fn search_hits_in_this_chat_select_the_first_and_step_through_the_rest() {
             title: "Dev".into(),
             path: d.path.clone(),
             hits: vec![hit(4), hit(9)],
+            more: 0,
         }],
         unreadable: vec![],
     };
@@ -1191,6 +1192,7 @@ fn a_search_still_running_when_the_chat_changes_is_forgotten() {
                 title: "Dev".into(),
                 path: db(1, "Dev").path,
                 hits: vec![hit(1)],
+                more: 0,
             }],
             unreadable: vec![],
         })),
@@ -1211,6 +1213,7 @@ fn a_hit_in_another_database_opens_that_chat_at_that_message() {
             title: "B".into(),
             path: b.path.clone(),
             hits: vec![hit(5), hit(8)],
+            more: 0,
         }],
         unreadable: vec![],
     };

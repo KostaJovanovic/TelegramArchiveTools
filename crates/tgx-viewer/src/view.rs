@@ -186,6 +186,8 @@ pub struct Viewer {
     pub search_dir: Option<String>,
     /// This chat's hits, oldest first, and which one Prev / Next is on.
     pub hits: Vec<i64>,
+    /// Older hits a search left out — see [`crate::jobs::SEARCH_LIMIT`].
+    pub hits_more: usize,
     pub hit_set: HashSet<i64>,
     pub hit_at: Option<usize>,
     /// The last search of every database, and its hits as `(chat, hit)`
@@ -280,9 +282,10 @@ impl Viewer {
         self.topics.len() > 1 && self.topic.is_none()
     }
 
-    fn set_hits(&mut self, hits: Vec<i64>) {
+    fn set_hits(&mut self, hits: Vec<i64>, more: usize) {
         self.hit_set = hits.iter().copied().collect();
         self.hits = hits;
+        self.hits_more = more;
         self.hit_at = None;
     }
 
@@ -612,7 +615,8 @@ impl Viewer {
             }
             if !self.hits.is_empty() {
                 let at = self.hit_at.map(|i| i + 1).unwrap_or(0);
-                ui.label(figure(format!("{at} / {}", self.hits.len()), p));
+                let newest = if self.hits_more > 0 { " newest" } else { "" };
+                ui.label(figure(format!("{at} / {}{newest}", self.hits.len()), p));
             }
             ui.add_space(space::STEP);
             // Box and label are one control, as everywhere else in the window.
@@ -664,11 +668,21 @@ impl Viewer {
     fn summary(&self) -> String {
         if self.showing_found {
             return match &self.found {
-                Some(f) => format!(
-                    "{} hit(s) in {} chat(s) across every database",
-                    f.total(),
-                    f.chats.len()
-                ),
+                Some(f) => {
+                    let cut = f.chats.iter().filter(|c| c.more > 0).count();
+                    let mut line = format!(
+                        "{} hit(s) in {} chat(s) across every database",
+                        f.total(),
+                        f.chats.len()
+                    );
+                    if cut > 0 {
+                        line.push_str(&format!(
+                            " · {cut} chat(s) have more, and only their newest {} are listed",
+                            crate::jobs::SEARCH_LIMIT
+                        ));
+                    }
+                    line
+                }
                 None => String::new(),
             };
         }
@@ -1181,7 +1195,7 @@ impl Viewer {
         if !self.is_open(&path, chat_id) {
             // Another chat's hits, topics and pictures mean nothing in this
             // one — a picture is keyed by message id, and ids repeat.
-            self.set_hits(Vec::new());
+            self.set_hits(Vec::new(), 0);
             // Nor does an answer still on its way: its ids are the old chat's.
             self.asked = None;
             self.topic = None;
@@ -1332,14 +1346,15 @@ impl Viewer {
         };
         let id = h.id;
         let ids: Vec<i64> = c.hits.iter().map(|h| h.id).collect();
+        let more = c.more;
         self.showing_found = false;
         if self.is_open(&db.path, db.chat_id) && !self.loading {
-            self.set_hits(ids);
+            self.set_hits(ids, more);
             self.hit_at = Some(hit);
             self.select(id, true, host);
         } else {
             self.open_db(db, Some(id), host);
-            self.set_hits(ids);
+            self.set_hits(ids, more);
             self.hit_at = Some(hit);
         }
     }
@@ -1579,17 +1594,23 @@ impl Viewer {
                 self.showing_found = true;
             }
             Some(_) => {
-                let ids: Vec<i64> = found
+                let (ids, more): (Vec<i64>, usize) = found
                     .chats
                     .first()
-                    .map(|c| c.hits.iter().map(|h| h.id).collect())
+                    .map(|c| (c.hits.iter().map(|h| h.id).collect(), c.more))
                     .unwrap_or_default();
                 host.status(if ids.is_empty() {
                     "Nothing matches in this chat".into()
+                } else if more > 0 {
+                    format!(
+                        "{} hits in this chat; only the newest {} are listed",
+                        thousands((ids.len() + more) as i64),
+                        ids.len()
+                    )
                 } else {
                     format!("{} hit(s) in this chat", ids.len())
                 });
-                self.set_hits(ids);
+                self.set_hits(ids, more);
                 self.showing_found = false;
                 self.step_hit(1, host);
             }

@@ -411,8 +411,11 @@ async fn search(dir: &std::path::Path, needle: &str, limit: usize) -> Result<()>
                 excerpt(&h.excerpt, needle)
             );
         }
-        if c.hits.len() >= limit {
-            println!("  … stopped at {limit}; --limit raises it");
+        if c.more > 0 {
+            println!(
+                "  … the newest {limit}; {} older not listed. --limit raises it",
+                c.more
+            );
         }
     }
     for (path, why) in &found.unreadable {

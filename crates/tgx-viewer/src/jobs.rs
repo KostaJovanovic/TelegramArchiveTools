@@ -16,8 +16,9 @@ use eframe::egui::ColorImage;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// How many hits a search keeps per chat. Enough to page through on screen;
-/// past it the answer is "search for something narrower".
+/// How many hits a search keeps per chat: the newest. Enough to page through
+/// on screen; past it the list says it was cut, and the answer is "search for
+/// something narrower".
 pub const SEARCH_LIMIT: usize = 500;
 
 /// The longest side a picture is kept at. Bubbles are at most a few hundred
@@ -207,7 +208,7 @@ async fn find(
     match scope {
         Some((path, chat_id, title)) => search::chat(path, *chat_id, needle, SEARCH_LIMIT)
             .await
-            .map(|hits| {
+            .map(|(hits, more)| {
                 let mut found = Found::default();
                 if !hits.is_empty() {
                     found.chats.push(search::ChatHits {
@@ -215,6 +216,7 @@ async fn find(
                         title: title.clone(),
                         path: path.clone(),
                         hits,
+                        more,
                     });
                 }
                 Box::new(found)
