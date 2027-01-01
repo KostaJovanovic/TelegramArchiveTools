@@ -186,6 +186,8 @@ impl Shell {
             &p,
         ) {
             self.toggle_setting(move |s| s.export_db = i == 1);
+            // A sync that came due in Folder format stopped the clock.
+            self.arm_schedule(std::time::Instant::now());
         }
 
         if db {

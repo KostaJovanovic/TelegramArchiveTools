@@ -531,16 +531,32 @@ impl Shell {
         if now < due {
             return Some(due - now);
         }
+        if !self.settings.export_db {
+            // Switched to Classic since it was armed: a Classic run is not
+            // something to start unasked. Changing Format arms it again.
+            self.next_sync = None;
+            return None;
+        }
         const RETRY: std::time::Duration = std::time::Duration::from_secs(60);
-        if self.exporting || self.scanning || self.counting || !self.loaded {
+        if self.exporting || self.scanning || self.counting || self.login.is_some() {
             self.next_sync = Some(now + RETRY);
             return Some(RETRY);
         }
-        if !self.settings.export_db {
-            // Switched to Classic since it was armed: a Classic run is not
-            // something to start unasked.
-            self.next_sync = None;
-            return None;
+        // **No chat list: the window started with no network**, and nothing
+        // else would ever load one. Longer than `RETRY`, because each try
+        // while still offline is a line in the log.
+        if !self.loaded {
+            const SIGN_IN_RETRY: std::time::Duration = std::time::Duration::from_secs(600);
+            self.log_copied = false;
+            if self.probe_session() {
+                self.journal
+                    .push("Scheduled sync: no chat list yet, so signing in to load it");
+                self.next_sync = Some(now + SIGN_IN_RETRY);
+            } else {
+                self.journal.warn("Scheduled sync skipped: not signed in");
+                self.arm_schedule(now);
+            }
+            return self.next_sync.map(|at| at - now);
         }
         // Stopped by hand: starting it again is the user's to do.
         if self.queue.is_paused() {

@@ -804,6 +804,20 @@ fn a_sync_does_not_restart_a_queue_the_user_stopped() {
 }
 
 #[test]
+fn a_sync_due_with_no_chat_list_says_so_and_stays_armed() {
+    use std::time::{Duration, Instant};
+    // No credentials here, so the sign-in check finds nothing to try.
+    let mut s = Shell::headless();
+    s.settings.export_db = true;
+    s.settings.sync_every_hours = 1;
+    let t0 = Instant::now();
+    let hour = Duration::from_secs(3600);
+    s.arm_schedule(t0);
+    assert_eq!(s.tick_schedule(t0 + hour), Some(hour));
+    assert!(s.journal.to_text().contains("not signed in"));
+}
+
+#[test]
 fn a_queue_is_not_resumed_beside_a_count() {
     let mut s = stopped_queue();
     s.counting = true;

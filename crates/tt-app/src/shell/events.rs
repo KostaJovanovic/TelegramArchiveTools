@@ -51,6 +51,7 @@ impl Shell {
                 // exactly what could end up ordered behind the window.
                 self.login = None;
                 self.status = format!("Signed in: {name}");
+                self.journal.push("Signed in");
                 self.account = Some(name);
             }
             Event::SignedOut { revoked, removed } => self.signed_out(revoked, removed),

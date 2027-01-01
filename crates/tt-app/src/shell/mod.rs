@@ -518,15 +518,22 @@ impl Shell {
             self.apply(crate::bridge::Event::Chats(shot::chats()));
             return;
         }
-        if self.settings.api_id != 0
+        self.probe_session();
+    }
+
+    /// Sign in with the session on disk, if there is one to try. `false`
+    /// when there is not.
+    fn probe_session(&mut self) -> bool {
+        let saved = self.settings.api_id != 0
             && !self.settings.api_hash.is_empty()
-            && tgx_tg::config::session_file().exists()
-        {
+            && tgx_tg::config::session_file().exists();
+        if saved {
             let tx = self.bridge.sender();
             let settings = self.settings.clone();
             self.bridge
                 .spawn(async move { crate::actions::sign_in(settings, tx).await });
         }
+        saved
     }
 
     /// The filter box's text became this. **One writer for the filter.**

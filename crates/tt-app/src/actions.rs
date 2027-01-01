@@ -51,6 +51,7 @@ pub async fn sign_in(settings: Settings, tx: Events) {
         Ok(false) => {
             // Reached Telegram, not signed in yet.
             let _ = tx.send(Event::Status("Not signed in".into()));
+            let _ = tx.send(Event::Log("Reached Telegram: not signed in".into()));
         }
         Err(e) => {
             let _ = tx.send(Event::Failed {
