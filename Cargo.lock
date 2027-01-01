@@ -3981,7 +3981,7 @@ dependencies = [
 
 [[package]]
 name = "tga-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "libsql",
@@ -3994,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "tga-docs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "tga-links"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "dom_smoothie",
@@ -4021,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "tga-metrics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -4031,7 +4031,7 @@ dependencies = [
 
 [[package]]
 name = "tga-notes"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4040,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "tga-read"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4050,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "tga-report"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -4060,7 +4060,7 @@ dependencies = [
 
 [[package]]
 name = "tga-run"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4081,7 +4081,7 @@ dependencies = [
 
 [[package]]
 name = "tga-stats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4089,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "tga-sum"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-archive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libsql",
  "log",
@@ -4112,7 +4112,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-format"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4121,7 +4121,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-html"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -4130,7 +4130,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "tgx-format",
@@ -4138,7 +4138,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-parity"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "regex",
@@ -4153,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-tg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4174,7 +4174,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "tiny-skia",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "tgx-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -4406,7 +4406,7 @@ dependencies = [
 
 [[package]]
 name = "tt-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4428,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "tt-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "rfd",
