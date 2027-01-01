@@ -289,6 +289,12 @@ impl Shell {
     /// own, word for word, so a new precondition added to one would have let
     /// the other two start a run it refuses.
     fn ready_to_run(&mut self) -> bool {
+        // A count holds the connection and the one `Cancel`, which
+        // `begin_run` resets. Ctrl+E and Resume both reached past it.
+        if self.counting {
+            self.status = "A count is running — export after it ends, or stop it".into();
+            return false;
+        }
         // Whatever is in the fields is what the run should use, so the fields
         // are read here rather than trusted to have been committed already.
         self.commit_settings();
@@ -536,6 +542,14 @@ impl Shell {
             self.next_sync = None;
             return None;
         }
+        // Stopped by hand: starting it again is the user's to do.
+        if self.queue.is_paused() {
+            self.journal
+                .push("Scheduled sync skipped: the queue is stopped. Resume or Clear it");
+            self.log_copied = false;
+            self.arm_schedule(now);
+            return self.next_sync.map(|at| at - now);
+        }
         self.journal.push("Scheduled sync");
         self.start_update();
         self.arm_schedule(now);
@@ -597,6 +611,13 @@ impl Shell {
         // every other way of starting one refuses.
         if self.counting {
             self.status = "A count is running — update the databases after it ends".into();
+            self.journal.warn(self.status.clone());
+            return;
+        }
+        // **Nor over a queue stopped by hand**: `run_chats` would carry on its
+        // paused chats too, and as databases whatever they were before.
+        if self.queue.is_paused() {
+            self.status = "The queue is stopped — Resume or Clear it, then update".into();
             self.journal.warn(self.status.clone());
             return;
         }

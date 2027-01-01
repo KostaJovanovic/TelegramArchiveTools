@@ -770,6 +770,49 @@ fn the_scheduled_sync_fires_when_due_and_yields_to_a_run() {
     assert!(s.journal.to_text().contains("Scheduled sync"));
 }
 
+/// A queue with one chat left paused, as Stop leaves it.
+fn stopped_queue() -> Shell {
+    let mut s = shell_with(vec![chat(1, "a", None)]);
+    s.settings.export_db = true;
+    s.exporting = true;
+    s.queue.start([(1, "a".to_string())]);
+    s.apply(Event::Finished { stopped: true });
+    assert!(s.queue.is_paused() && !s.exporting);
+    s
+}
+
+#[test]
+fn a_sync_does_not_restart_a_queue_the_user_stopped() {
+    use std::time::{Duration, Instant};
+    let mut s = stopped_queue();
+    s.settings.sync_every_hours = 2;
+    s.form.sync(&s.settings);
+    let t0 = Instant::now();
+    let hours = Duration::from_secs(2 * 3600);
+    s.arm_schedule(t0);
+    assert_eq!(s.tick_schedule(t0 + hours), Some(hours), "skipped, re-armed");
+    assert!(!s.scanning);
+    assert!(s.journal.to_text().contains("Scheduled sync skipped"));
+
+    // And Update databases, whose answer used to carry the paused chats on.
+    s.apply(Event::Archived(Ok(Box::new(tgx_tg::engine::Archived {
+        chats: vec![(1, "a".into())],
+        ..Default::default()
+    }))));
+    assert!(s.queue.is_paused() && !s.exporting);
+    assert!(s.status.contains("queue is stopped"), "{}", s.status);
+}
+
+#[test]
+fn a_queue_is_not_resumed_beside_a_count() {
+    let mut s = stopped_queue();
+    s.counting = true;
+    s.cancel.cancel();
+    s.shortcut(keys::Shortcut::Export, &egui::Context::default());
+    assert!(s.queue.is_paused() && !s.exporting);
+    assert!(s.cancel.is_cancelled(), "the count's stop still stands");
+}
+
 #[test]
 fn a_database_for_a_chat_not_in_the_list_is_named_not_run() {
     // "Updated 11 databases" in a folder of 12 is a question with no answer on

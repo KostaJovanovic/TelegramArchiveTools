@@ -142,7 +142,7 @@ impl Shell {
                         self.clear_queue();
                     }
                     if self.queue.is_paused()
-                        && action(ui, text("Resume", &p), self.signed_in).clicked()
+                        && action(ui, text("Resume", &p), self.signed_in && !self.counting).clicked()
                     {
                         let picked = self.ticked_chats();
                         self.resume_queue(picked);
