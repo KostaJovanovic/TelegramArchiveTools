@@ -1788,6 +1788,13 @@ impl<'a> ChatExporter<'a> {
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
+        // **Everything read is committed before the first download.** Left
+        // open, the transaction held the write lock and the last messages of
+        // the read for as long as the downloads took, and a crash in those
+        // hours lost them and the deletion marks.
+        if let Some(store) = &self.store {
+            store.commit_batch().await?;
+        }
         // In topic order, so the transcript names the folders the same way on
         // every run.
         let media_order: Vec<i64> = {
@@ -1980,6 +1987,7 @@ impl<'a> ChatExporter<'a> {
                     .filter(|i| i.file_id != 0 && !i.inline && !missing.contains(i.dest.as_str()))
                     .collect();
                 let mut uncommitted = 0i64;
+                store.begin_batch().await?;
                 for (n, item) in storable.iter().enumerate() {
                     progress(Progress::Stage(Stage::Storing {
                         done: n,
@@ -2068,6 +2076,8 @@ impl<'a> ChatExporter<'a> {
                         uncommitted = 0;
                     }
                 }
+                // Not left open over the next topic's downloads.
+                store.commit_batch().await?;
                 progress(Progress::Stage(Stage::Storing {
                     done: storable.len(),
                     total: storable.len(),
