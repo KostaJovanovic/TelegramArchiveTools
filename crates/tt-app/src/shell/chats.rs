@@ -12,8 +12,8 @@ use crate::list::{Presence, SortMode};
 use chrono::{DateTime, Local};
 use eframe::egui::{Align, Layout, Sense, Ui};
 use tgx_ui::components::{
-    action, badge, button, caps, count_text, disclosure, field, figure, forum_dot, meta, row, rule,
-    selection_label, text, tick_box, tick_mark, Tone, GUTTER,
+    action, badge, button, caps, count_text, disclosure, field, figure, forum_dot, inside, meta,
+    row, rule, selection_label, text, tick_box, tick_mark, Tone, GUTTER,
 };
 use tgx_ui::tokens::space;
 
@@ -705,30 +705,4 @@ pub(super) fn on_disk_mark(database: bool, folder: bool) -> Option<&'static str>
 /// would put the list's scroll position and its contents out of step.
 fn cell(ui: &mut Ui, sense: Sense) -> (egui::Rect, egui::Response) {
     ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), sense)
-}
-
-/// Lay a row's contents out inside the rect it was given, **vertically centred**.
-///
-/// `left` is the row's own indent; the right gutter is the panel's. The first
-/// pass reached for `Ui::horizontal_centered` here, which allocates a strip one
-/// `interact_size.y` tall — 30 points against this row's 46 — and centres within
-/// *that*, leaving every row sitting eight points high in its own box. A layout
-/// given the row rect centres in the row.
-fn inside<R>(ui: &mut Ui, rect: egui::Rect, left: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + left, rect.top()),
-        egui::pos2(rect.right() - GUTTER, rect.bottom()),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            // A label is selectable text by default, and selectable text takes
-            // the click: the row's title would be the one place it missed.
-            ui.style_mut().interaction.selectable_labels = false;
-            add(ui)
-        },
-    )
-    .inner
 }

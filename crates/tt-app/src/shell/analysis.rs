@@ -27,7 +27,8 @@ use tga_run::people::Tally;
 use tga_run::refresh::{self, Source};
 use tga_run::state::{Mark, Outcome, Pick, Show, Sort, State};
 use tgx_ui::components::{
-    action, badge, button, field, figure, meta, row, rule, text, tick_mark, EmptyState, GUTTER,
+    action, badge, button, field, figure, inside, meta, row, rule, text, tick_mark, EmptyState,
+    GUTTER,
 };
 use tgx_ui::tokens::{space, Palette};
 
@@ -687,11 +688,8 @@ impl Analysis {
         }
 
         let mut act = None;
-        inside(ui, rect, |ui| {
+        inside(ui, rect, GUTTER, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            // A label is selectable text by default, and selectable text takes
-            // the click: the title and the count were where a tick missed.
-            ui.style_mut().interaction.selectable_labels = false;
             // Painted, not clickable: the row is the control.
             tick_mark(ui, ticked, p);
             ui.add_space(12.0);
@@ -932,24 +930,6 @@ pub(super) fn report_label(ticked: usize, running: bool) -> String {
     }
 }
 
-/// Lay a row's contents out inside the rect it was given, **vertically
-/// centred**, between the panel's gutters. A layout given the row rect centres
-/// in the row; `horizontal_centered` centres in a 30-point strip and leaves
-/// every row sitting high in its own box — the chat list found that one.
-fn inside<R>(ui: &mut Ui, rect: egui::Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + GUTTER, rect.top()),
-        egui::pos2(rect.right() - GUTTER, rect.bottom()),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-        add,
-    )
-    .inner
-}
-
 #[cfg(test)]
 mod tests {
     use eframe::egui::Color32;
@@ -989,10 +969,8 @@ mod tests {
 
     #[test]
     fn a_run_whose_worker_crashed_ends_as_a_failure() {
-        let mut state = super::State {
-            running: true,
-            ..Default::default()
-        };
+        let mut state = super::State::default();
+        state.running = true;
         super::end_lost_run(&mut state);
         assert!(!state.running);
         assert!(state.status.contains("1 failed"), "{}", state.status);

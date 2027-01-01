@@ -143,7 +143,8 @@ mod imp {
                 }
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(after, &mut pid);
-                let rank = crate::holder::image(pid).map_or(0, |theirs| super::rank(&ours, &theirs));
+                let rank =
+                    crate::holder::image(pid).map_or(0, |theirs| super::rank(&ours, &theirs));
                 if rank > best.map_or(0, |(r, _)| r) {
                     best = Some((rank, after));
                 }

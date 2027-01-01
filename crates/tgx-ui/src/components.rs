@@ -110,6 +110,26 @@ pub fn block<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     gutter(ui, add)
 }
 
+/// Lay a list row's contents out inside the rect it was given, **vertically
+/// centred**, from `left` to the panel's right gutter.
+///
+/// `Ui::horizontal_centered` allocates a strip one `interact_size.y` tall and
+/// centres within *that*, leaving every row sitting high in its own box. A
+/// layout given the row's rect centres in the row.
+pub fn inside<R>(ui: &mut Ui, rect: egui::Rect, left: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + left, rect.top()),
+        egui::pos2(rect.right() - GUTTER, rect.bottom()),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        add,
+    )
+    .inner
+}
+
 /// Content the reader may select and copy: every label added inside is
 /// selectable text. The theme turns selection off for the window's chrome
 /// (`theme::install`); this is where it comes back on.

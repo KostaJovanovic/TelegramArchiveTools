@@ -366,7 +366,8 @@ pub fn update(dir: &Path, targets: &[Target], handles: bool, each: &(dyn Fn() + 
             let (was, is) = (before.chats.get(&id), book.chats.get(&id));
             let removed = was.is_some() && is.is_none();
             // Telegram's own count, newer than any export.
-            let counted = is != was && is.is_some_and(|c| c.messages.is_some() && c.export.is_none());
+            let counted =
+                is != was && is.is_some_and(|c| c.messages.is_some() && c.export.is_none());
             if removed || counted {
                 continue;
             }
@@ -819,7 +820,10 @@ mod tests {
         let list = update(&dir, &[target], false, &|| {
             remove(&dir, &id).expect("remove");
         });
-        assert!(list.chats.iter().all(|c| c.id != id), "removed stays removed");
+        assert!(
+            list.chats.iter().all(|c| c.id != id),
+            "removed stays removed"
+        );
     }
 
     #[test]

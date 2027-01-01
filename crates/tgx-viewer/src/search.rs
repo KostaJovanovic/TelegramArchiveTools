@@ -165,11 +165,7 @@ mod tests {
 
         // A list cut short keeps the newest, and says how many it left out.
         let found = across(&dir, "a", 1).await.unwrap();
-        let cut: Vec<(i64, usize)> = found
-            .chats
-            .iter()
-            .map(|c| (c.hits[0].id, c.more))
-            .collect();
+        let cut: Vec<(i64, usize)> = found.chats.iter().map(|c| (c.hits[0].id, c.more)).collect();
         assert_eq!(cut, [(2, 1), (3, 2), (1, 0)]);
         let _ = std::fs::remove_dir_all(&dir);
     }

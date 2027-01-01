@@ -29,8 +29,8 @@ use crate::search::Found;
 use eframe::egui::{self, Align, Layout, Sense, Ui};
 use std::collections::{HashMap, HashSet};
 use tgx_ui::components::{
-    action, badge, block, button, eyebrow, field, figure, human_bytes, meta, row, rule, segmented,
-    text, thousands, tick_box, EmptyState, Tone, GUTTER,
+    action, badge, block, button, eyebrow, field, figure, human_bytes, inside, meta, row, rule,
+    segmented, text, thousands, tick_box, EmptyState, Tone, GUTTER,
 };
 use tgx_ui::tokens::{space, Palette};
 
@@ -395,7 +395,10 @@ impl Viewer {
                 row(ui, |ui| {
                     ui.label(figure(self.summary(), p));
                     if self.synced_since && !self.showing_found {
-                        ui.label(text("Synced since you opened it. Reload shows what is new.", p));
+                        ui.label(text(
+                            "Synced since you opened it. Reload shows what is new.",
+                            p,
+                        ));
                     }
                 });
                 ui.add_space(space::TIGHT);
@@ -1013,7 +1016,8 @@ impl Viewer {
                         ui.painter()
                             .rect_filled(rect, egui::CornerRadius::ZERO, p.surface);
                     }
-                    inside(ui, rect, |ui| {
+                    inside(ui, rect, GUTTER, |ui| {
+                        ui.spacing_mut().item_spacing.x = space::STEP;
                         ui.label(figure(hit.date.replacen('T', " ", 1), p));
                         fixed(ui, FROM_W + 40.0, |ui| {
                             ui.add(egui::Label::new(text(&chat.title, p)).truncate());
@@ -1670,25 +1674,6 @@ fn first_line(s: &str) -> String {
 /// One list row's rect: full width, exactly [`ROW_HEIGHT`], clickable.
 fn cell(ui: &mut Ui) -> (egui::Rect, egui::Response) {
     ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click())
-}
-
-/// Lay a row out inside its rect, vertically centred, inside the gutters — the
-/// chat list's `inside`, for the same reason it exists.
-fn inside<R>(ui: &mut Ui, rect: egui::Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + GUTTER, rect.top()),
-        egui::pos2(rect.right() - GUTTER, rect.bottom()),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = space::STEP;
-            add(ui)
-        },
-    )
-    .inner
 }
 
 /// A column of fixed width, so the text after it starts at the same place on

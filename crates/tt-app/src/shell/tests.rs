@@ -790,7 +790,11 @@ fn a_sync_does_not_restart_a_queue_the_user_stopped() {
     let t0 = Instant::now();
     let hours = Duration::from_secs(2 * 3600);
     s.arm_schedule(t0);
-    assert_eq!(s.tick_schedule(t0 + hours), Some(hours), "skipped, re-armed");
+    assert_eq!(
+        s.tick_schedule(t0 + hours),
+        Some(hours),
+        "skipped, re-armed"
+    );
     assert!(!s.scanning);
     assert!(s.journal.to_text().contains("Scheduled sync skipped"));
 
