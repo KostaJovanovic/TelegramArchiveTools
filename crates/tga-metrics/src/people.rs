@@ -180,12 +180,15 @@ pub fn compute(export: &Export, people: &People) -> PeopleStats {
     // The handle and the bot flag exist only on the member list -- a message
     // carries the sender's display name at the time and never their `@handle`.
     // Stamped after the loop above so a roster entry for somebody who *did*
-    // post lands on their existing row rather than making a second one.
-    for member in &export.roster {
+    // post lands on their existing row rather than making a second one. Those
+    // who left the list keep both and are not listed.
+    let current = export.roster.iter().map(|m| (m, true));
+    let past = export.past_members.iter().map(|m| (m, false));
+    for (member, listed) in current.chain(past) {
         let row = row!(member.key.clone());
         row.username = member.username.clone();
         row.bot = member.bot;
-        row.listed = true;
+        row.listed = listed;
     }
 
     let mut ranked: Vec<Row> = order
@@ -216,8 +219,7 @@ pub fn compute(export: &Export, people: &People) -> PeopleStats {
     // Who never posted, split by whether the member list has them. The People
     // section points at the Members table for the first, and that table lists
     // the member list and nothing else; a reactor who left before the export
-    // was counted here and then appeared nowhere it pointed. (`silent` is only
-    // ever set on a member-list row, so `listed` covers it.)
+    // was counted here and then appeared nowhere it pointed.
     let silent_members = ranked
         .iter()
         .filter(|r| r.messages == 0 && r.listed)
@@ -286,6 +288,22 @@ mod tests {
         assert_eq!(out.silent_members, 1, "Bob, who is listed");
         assert_eq!(out.quiet_unlisted, 1, "user9, who is not");
         assert_eq!(out.rows.len(), 3);
+    }
+
+    #[test]
+    fn somebody_who_left_the_list_is_a_person_and_not_a_member() {
+        let mut export = reacted();
+        export.roster = vec![member("user2", "Bob")];
+        export.past_members = vec![member("user1", "Ana"), member("user5", "Cveta")];
+        export.past_members[0].username = "ana".into();
+        let out = run(&export);
+        assert_eq!(out.known_members, 1);
+        assert_eq!(out.members_who_spoke, 0, "Ana posted, and then left");
+        assert_eq!(out.silent_members, 1, "Bob");
+        assert_eq!(out.quiet_unlisted, 2, "user9 and Cveta");
+        let ana = out.rows.iter().find(|r| r.key == "user1").expect("a row");
+        assert_eq!((ana.name.as_str(), ana.username.as_str()), ("Ana", "ana"));
+        assert!(!ana.listed);
     }
 
     #[test]

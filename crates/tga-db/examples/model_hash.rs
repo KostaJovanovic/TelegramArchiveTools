@@ -61,6 +61,7 @@ fn main() -> anyhow::Result<()> {
             );
         }
         println!("  {:016x}  roster", hash(&export.roster));
+        println!("  {:016x}  past members", hash(&export.past_members));
     }
     Ok(())
 }

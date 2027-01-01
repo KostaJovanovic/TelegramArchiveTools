@@ -30,7 +30,8 @@ pub struct Person {
     pub aliases: Vec<String>,
     pub role: String,
     pub joined: Option<NaiveDateTime>,
-    /// True when the roster names them but no message in the export does.
+    /// True when the member list names them, now or once, but no message in
+    /// the export does.
     pub silent: bool,
 }
 
@@ -115,7 +116,7 @@ impl People {
             });
         }
 
-        for member in &export.roster {
+        for member in export.roster.iter().chain(&export.past_members) {
             match self.index.get(&member.key).copied() {
                 None => self.push(Person {
                     key: member.key.clone(),

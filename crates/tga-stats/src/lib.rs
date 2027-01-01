@@ -260,8 +260,8 @@ pub struct People {
     /// at a table they are not in. They are [`quiet_unlisted`](Self::quiet_unlisted).
     /// A dump recorded before the split has both in this one.
     pub silent_members: usize,
-    /// People the history names — a reaction, a join, a rename — who never
-    /// posted and are not on the member list.
+    /// People the history names — a reaction, a join, a rename — or an older
+    /// member list did, who never posted and are not on the member list.
     ///
     /// With no member list at all this is everybody who never posted, and the
     /// Members section lists them by name; with one, no table on the page has a

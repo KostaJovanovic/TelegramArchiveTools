@@ -189,6 +189,12 @@ pub struct Export {
     pub topics: Vec<Topic>,
     pub msgs: Vec<Msg>,
     pub roster: Vec<Member>,
+    /// People who were on the member list once and are not on the current one.
+    ///
+    /// Only a database has any: it keeps everybody it has ever seen, where
+    /// `participants.json` is rewritten whole. They are people with a name and
+    /// a handle, and never members: no member count may include them.
+    pub past_members: Vec<Member>,
     /// `None` when the export wrote no roster at all, which is a different
     /// thing from a roster it knows is short.
     pub roster_complete: Option<bool>,
@@ -245,6 +251,7 @@ impl Export {
         let handle_of: std::collections::HashMap<String, String> = self
             .roster
             .iter()
+            .chain(&self.past_members)
             .filter(|m| !m.username.is_empty())
             .map(|m| (m.key.clone(), format!("@{}", m.username)))
             .collect();
@@ -264,6 +271,7 @@ impl Export {
         let names = self
             .roster
             .iter()
+            .chain(&self.past_members)
             .map(|m| (&m.key, &m.name))
             .chain(self.msgs.iter().map(|m| (&m.sender, &m.name)));
         for (key, name) in names {
@@ -290,7 +298,7 @@ impl Export {
                 }
             };
 
-        for member in &mut self.roster {
+        for member in self.roster.iter_mut().chain(&mut self.past_members) {
             swap(&mut member.name, &handle_of, &member.key);
         }
         for msg in &mut self.msgs {
@@ -1144,7 +1152,9 @@ pub fn combine(name: String, root: PathBuf, exports: Vec<Export>) -> Export {
         root,
         ..Default::default()
     };
+    let id = |m: &Member| m.key.strip_prefix("user").unwrap_or(&m.key).to_string();
     let mut seen = HashSet::new();
+    let mut past = Vec::new();
     let mut complete = Some(true);
     let mut capped = Some(false);
     let mut every_listed = !exports.is_empty();
@@ -1171,14 +1181,17 @@ pub fn combine(name: String, root: PathBuf, exports: Vec<Export>) -> Export {
             out.msgs.push(msg);
         }
         for member in export.roster {
-            let id = member.key.strip_prefix("user").unwrap_or(&member.key);
-            if seen.insert(id.to_string()) {
+            if seen.insert(id(&member)) {
                 out.roster.push(member);
             }
         }
+        past.extend(export.past_members);
         complete = complete.zip(export.roster_complete).map(|(a, b)| a && b);
         capped = capped.zip(export.roster_capped).map(|(a, b)| a || b);
     }
+    // Somebody who left one chat and is still in another is a member here.
+    past.retain(|m| seen.insert(id(m)));
+    out.past_members = past;
     out.roster_complete = complete;
     out.roster_capped = capped;
     out.members_count = every_listed.then_some(out.roster.len() as i64);
@@ -1232,6 +1245,20 @@ mod tests {
         );
         assert_eq!(all.roster.len(), 3, "a member of both is one member");
         assert_eq!(all.members_count, Some(3), "not 99 + 99");
+        // user1 left A and is still in B; user9 left A for good.
+        let mut left = chat("A", "a", &[json!("user2")]);
+        left.past_members = ["user1", "user9"]
+            .iter()
+            .filter_map(|id| member(&json!({"id": id, "name": "x"})))
+            .collect();
+        let moved = combine(
+            "All".into(),
+            PathBuf::new(),
+            vec![left, chat("B", "b", &[json!("user1")])],
+        );
+        assert_eq!(moved.members_count, Some(2));
+        assert_eq!(moved.past_members.len(), 1);
+        assert_eq!(moved.past_members[0].key, "user9");
         let unlisted = combine(
             "All".into(),
             PathBuf::new(),
