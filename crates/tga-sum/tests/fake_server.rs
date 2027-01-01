@@ -1033,6 +1033,9 @@ fn a_question_over_notes_reads_the_messages_behind_the_notes_it_picks() {
 fn a_question_whose_pick_finds_nothing_is_answered_from_every_note() {
     let fake = Fake::start(12_000);
     fake.script.pick_none.store(true, Ordering::SeqCst);
+    // It also cites the message beside the first note's: in the range, but
+    // in no note.
+    fake.script.beside.store(true, Ordering::SeqCst);
     let rows = chat(20, 40);
     let topics = topics();
     let g = ground_on_notes(&fake, &rows, &topics);
@@ -1047,6 +1050,7 @@ fn a_question_whose_pick_finds_nothing_is_answered_from_every_note() {
     );
     assert!(!system.contains("\n#1001 "), "{system}");
     assert!(a.contains("[#1000]"), "{a}");
+    assert!(!a.contains("#1001"), "{a}");
 }
 
 #[test]

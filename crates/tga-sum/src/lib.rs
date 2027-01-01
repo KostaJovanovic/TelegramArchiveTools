@@ -1874,6 +1874,12 @@ pub fn ground(
                 .min(run.sizes.input);
             let listed = run.fit(&about, notes, room, on)?;
             grounding.text = lines_of(&listed);
+            // As a summary from notes: the ids it is shown, not every id in
+            // the range.
+            grounding.known = listed
+                .iter()
+                .flat_map(|n| n.ids.iter().copied())
+                .collect();
             grounding.notes = true;
             grounding.listed = listed;
             grounding.days = days;
