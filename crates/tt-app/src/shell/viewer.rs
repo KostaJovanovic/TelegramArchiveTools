@@ -80,6 +80,7 @@ impl Shell {
     fn viewer_parts(&mut self) -> (&mut tgx_viewer::Viewer, ShellHost<'_>) {
         if self.viewer.folder != self.settings.output_dir {
             self.viewer.folder = self.settings.output_dir.clone();
+            self.viewer.search_dir = None;
         }
         (
             &mut self.viewer.inner,

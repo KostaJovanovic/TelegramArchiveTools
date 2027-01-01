@@ -180,6 +180,10 @@ pub struct Viewer {
     /// The question in flight: the text and the chat, `None` for every
     /// database. An answer to anything else is dropped.
     pub asked: Option<(String, Option<i64>)>,
+    /// Where the last search looked, which may not be `folder`:
+    /// TelegramTools' Analysis searches the folder it lists, and searching
+    /// again from here means the same one.
+    pub search_dir: Option<String>,
     /// This chat's hits, oldest first, and which one Prev / Next is on.
     pub hits: Vec<i64>,
     pub hit_set: HashSet<i64>,
@@ -1268,7 +1272,8 @@ impl Viewer {
 
     /// Search this chat, or every database in the folder.
     pub fn search(&mut self, host: &mut dyn Host) {
-        self.search_in(self.folder.clone(), host);
+        let dir = self.search_dir.clone();
+        self.search_in(dir.unwrap_or_else(|| self.folder.clone()), host);
     }
 
     /// Search this chat, or every database in `dir` — which may not be
@@ -1286,6 +1291,7 @@ impl Viewer {
                 None => return,
             }
         };
+        self.search_dir = Some(dir.clone());
         self.asked = Some((needle.clone(), scope.as_ref().map(|s| s.1)));
         host.status("Searching…".into());
         host.run(Job::Search { dir, scope, needle });
@@ -1649,4 +1655,37 @@ fn fixed(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
             add(ui)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Asks(Vec<Job>);
+    impl Host for Asks {
+        fn run(&mut self, job: Job) {
+            self.0.push(job);
+        }
+        fn status(&mut self, _line: String) {}
+        fn warn(&mut self, _line: String) {}
+    }
+
+    #[test]
+    fn searching_again_looks_where_the_first_search_did() {
+        let mut v = Viewer {
+            folder: "destination".into(),
+            everywhere: true,
+            query: "rok".into(),
+            ..Default::default()
+        };
+        let mut host = Asks::default();
+        v.search_in("elsewhere".into(), &mut host);
+        v.search(&mut host);
+        assert!(host
+            .0
+            .iter()
+            .all(|j| matches!(j, Job::Search { dir, .. } if dir == "elsewhere")));
+        assert_eq!(host.0.len(), 2);
+    }
 }
