@@ -31,6 +31,7 @@ fn what(event: &HistoryEvent) -> String {
         "poll_delete_answer" => "removed an answer from a poll".to_string(),
         "group_call" => "started a group call".to_string(),
         "group_call_scheduled" => "scheduled a group call".to_string(),
+        "invite_to_group_call" => "invited people to a group call".to_string(),
         "phone_call" => "made a call".to_string(),
         "clear_history" => "cleared the history".to_string(),
         "set_messages_ttl" => "changed when messages delete themselves".to_string(),
