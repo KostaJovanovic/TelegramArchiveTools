@@ -20,8 +20,8 @@ use crate::util::{round1, stamp_minutes, Counter};
 /// Actions that add or remove somebody, as Desktop names them.
 pub(crate) const JOIN_ACTIONS: &[&str] = &[
     "join_group_by_link",
+    "join_group_by_request",
     "invite_members",
-    "invite_to_group_call",
 ];
 pub(crate) const LEAVE_ACTIONS: &[&str] = &["remove_members"];
 
@@ -487,6 +487,29 @@ mod tests {
         assert_eq!(out[0].value, "50%");
 
         assert!(awards(&rows, 81).is_empty(), "nobody clears the floor");
+    }
+
+    #[test]
+    fn being_let_in_is_joining_and_being_called_is_not() {
+        let service = |id, action: &str| {
+            let mut m = msg(id, "user1", at(1, 10, 0), None);
+            m.service = true;
+            m.action = action.into();
+            m
+        };
+        let export = export(vec![
+            service(1, "join_group_by_request"),
+            service(2, "invite_to_group_call"),
+        ]);
+        let people = People::new(&export);
+        let activity = crate::activity::compute(&export, &people);
+        let out = churn(&export, &people, &activity);
+        assert_eq!(out.announced_joins, [1]);
+        assert_eq!(out.events.len(), 1);
+        // And the group's log has the call and not the arrival.
+        let log = crate::history::compute(&export, &people, &export.by_id());
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.events[0].action, "invite_to_group_call");
     }
 
     #[test]
