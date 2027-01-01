@@ -116,7 +116,9 @@ Stated rather than hidden. None of these is a defect being ignored.
   `merge_volatile` copies ten volatile keys onto the stored payload and leaves
   the rest alone, which is what stops a re-read rewriting history — and means
   every other key on a message is whatever the build that first saw it wrote. A
-  new extension key does not appear on old rows either. Correcting an archive
+  new extension key does not appear on old rows either, except the contact,
+  venue and dice keys (`ADDED_LATER`), which a re-read adds where they are
+  missing and which makes one earlier version of the message. Correcting an archive
   in place would need a re-import path; there is none.
 - **A media replacement on an edited message does not show.** The media keys
   are outside the volatile list, so the archive keeps the file the message
@@ -148,6 +150,13 @@ Stated rather than hidden. None of these is a defect being ignored.
   `media` row is still written and the file stays in the export folder — but a
   database-only run with the size limit set to unlimited will simply not have
   it.
+
+**Messages**
+
+- **Games, invoices, stories, giveaways, paid media and to-do lists keep their
+  text and lose what was attached.** A run logs how many of each it met. A
+  contact's vCard is not kept either, and its phone number is written as
+  Telegram sends it, not in Desktop's spaced form.
 
 **Blind spots in the oracle**
 

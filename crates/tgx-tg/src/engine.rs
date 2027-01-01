@@ -673,6 +673,9 @@ pub struct ChatExporter<'a> {
     /// every run — a picture belongs in the database of a chat its owner is
     /// in, not in every chat after it in the queue.
     faces: crate::userpics::Faces,
+    /// How many of this chat's messages carried media no key exists for, by
+    /// kind. Cleared with `faces`.
+    unconverted: std::collections::BTreeMap<&'static str, usize>,
 }
 
 impl<'a> ChatExporter<'a> {
@@ -689,6 +692,7 @@ impl<'a> ChatExporter<'a> {
             store: None,
             archive_at: None,
             faces: Default::default(),
+            unconverted: Default::default(),
         }
     }
 
@@ -930,6 +934,7 @@ impl<'a> ChatExporter<'a> {
         // seventh chat of a queue reported 300,410 contacts.
         self.names.aliased = Default::default();
         self.faces = Default::default();
+        self.unconverted = Default::default();
         // **Classic or Database — the two are a choice, not a set of ticks.**
         //
         // Classic writes Desktop's folders and re-reads the chat from the
@@ -1769,6 +1774,16 @@ impl<'a> ChatExporter<'a> {
             progress(Progress::Log(format!(
                 "own names: {replaced} contact(s) written as their @handle, \
                  {kept} kept under your name for want of one"
+            )));
+        }
+        if !self.unconverted.is_empty() {
+            progress(Progress::Log(format!(
+                "not converted, their text kept without what was attached: {}",
+                self.unconverted
+                    .iter()
+                    .map(|(kind, n)| format!("{n} × {kind}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         }
         result.extra_requests += tally.requests;

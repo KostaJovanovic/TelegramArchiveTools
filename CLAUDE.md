@@ -258,7 +258,8 @@ all of them.
 **`merge_volatile` decides what a re-read may overwrite.** Ten volatile keys —
 the text, the counters, the reactions — plus any media key whose stored value is
 one of Desktop's `"(File …"` placeholders, which records a refusal to fetch
-rather than what the message carried. Everything else is left alone, so a later
+rather than what the message carried, plus `ADDED_LATER`: the contact, venue
+and dice keys, added where missing. Everything else is left alone, so a later
 converter fix never reaches a stored message (in ROADMAP).
 
 **A file is fetched when the archive lacks the bytes, never when the message is

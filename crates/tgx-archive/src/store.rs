@@ -107,6 +107,18 @@ const MEDIA_KEYS: &[(&str, &str)] = &[
     ("thumbnail", "thumbnail_file_size"),
 ];
 
+/// Keys an earlier converter did not write, which a re-read adds to a stored
+/// message that lacks them: what was sent was there all along. One already
+/// stored is never touched.
+const ADDED_LATER: &[&str] = &[
+    "contact_information",
+    "location_information",
+    "place_name",
+    "address",
+    "dice_emoji",
+    "dice_value",
+];
+
 /// A chat with no topics, and a forum's General topic, are both id 1 — mirrors
 /// `tgx_media::topics::GENERAL_TOPIC_ID`, which this layer may not depend on.
 /// Only ever the value *inserted* when the caller could not resolve a topic;
@@ -399,8 +411,9 @@ pub struct MediaRow {
 /// **This is where the database's one real limitation lives.** A key outside
 /// the list keeps whatever the build that first saw the message wrote, for
 /// good: a later converter fix never reaches an already-stored message, and a
-/// new extension key never appears on an old row. That is the price of not
-/// letting a re-read rewrite history, and it is recorded in ROADMAP.
+/// new extension key never appears on an old row unless [`ADDED_LATER`] names
+/// it. That is the price of not letting a re-read rewrite history, and it is
+/// recorded in ROADMAP.
 ///
 /// The result goes back through `order::ordered`, which the json leg proves is
 /// a no-op on a real export — so a merged message still emits Desktop's bytes.
@@ -443,6 +456,11 @@ pub fn merge_volatile(
         }
         if let Some(v) = fresh.get(*size) {
             out.insert((*size).to_string(), v.clone());
+        }
+    }
+    for key in ADDED_LATER {
+        if let (false, Some(v)) = (out.contains_key(*key), fresh.get(*key)) {
+            out.insert((*key).to_string(), v.clone());
         }
     }
     tgx_format::order::ordered(&out)
@@ -1454,6 +1472,12 @@ impl Store {
                             Some(v) => b.insert(key.to_string(), v.clone()),
                             None => b.remove(key),
                         };
+                    }
+                }
+                // Nor is a key the older build did not write yet.
+                for key in ADDED_LATER {
+                    if !a.contains_key(*key) {
+                        b.remove(*key);
                     }
                 }
                 merge_volatile(&a, &b) == a
@@ -2795,6 +2819,29 @@ mod tests {
         s.merge(1, 10, None, &msg(10, "x"), 200).await.unwrap();
         assert_eq!(s.get(1, 10).await.unwrap().unwrap().topic_id, 4242);
         assert_eq!(s.messages_of(1, 4242).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_re_read_adds_the_contact_an_earlier_build_left_out() {
+        let bare = msg(10, "");
+        let mut full = bare.clone();
+        full.insert("contact_information".into(), json!({"first_name": "Ana"}));
+        let full = tgx_format::order::ordered(&full);
+        assert_eq!(merge_volatile(&bare, &full), full);
+        // One already stored is history, and stays when a read has another.
+        let mut other = full.clone();
+        other.insert("contact_information".into(), json!({"first_name": "Eva"}));
+        assert_eq!(merge_volatile(&full, &other), full);
+        assert_eq!(merge_volatile(&full, &bare), full);
+
+        // Two builds wrote the message, one with the key: not an edit.
+        let old_path = tmp("added-old");
+        let old = Store::open(&old_path).await.unwrap();
+        old.merge(1, 10, None, &bare, 1).await.unwrap();
+        let s = store("added-new").await;
+        s.merge(1, 10, None, &full, 2).await.unwrap();
+        assert_eq!(s.absorb(&old_path, 1).await.unwrap().joined, 0);
+        assert_eq!(s.get(1, 10).await.unwrap().unwrap().payload, full);
     }
 
     /// `(role, file_id, bytes are here)` of message 10.
