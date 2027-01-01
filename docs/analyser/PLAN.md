@@ -471,7 +471,9 @@ messages carry a document and **610 of them have an empty `text`**: the message
 `tga-docs` reads them. `.txt` (with a BOM and encoding guess), `.docx` (a zip
 holding `word/document.xml`), `.pdf` (the text layer, when there is one — a
 photographed page has none and there is no OCR here). Whole text, capped at
-20,000 characters; the median zapisnik is 5,014, so the cap catches 42
+20,000 characters, and a PDF is checked before it is parsed: one whose forms
+draw themselves, or that unpacks to far more than its size, is refused, because
+the parser would take the whole program down with it; the median zapisnik is 5,014, so the cap catches 42
 documents out of 365 and the 1.6 MB outlier that would otherwise outweigh a
 month of conversation. Cost on the 450,817-message export: **2.49 MB added to a
 65.4 MB digest, and about four seconds.**
