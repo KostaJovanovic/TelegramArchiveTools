@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -29,6 +29,14 @@ use crate::refresh::{Source, Target};
 
 /// The saved list, in the folder it describes.
 pub const FILE: &str = "people.json";
+
+/// Held from a writer's load to its save, so two never save over each other:
+/// the export counter, a Telegram count and Remove all take it.
+pub fn saving() -> MutexGuard<'static, ()> {
+    static SAVING: Mutex<()> = Mutex::new(());
+    // It guards a file, not data a panic could have left half-changed.
+    SAVING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// One account, across every chat in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -86,6 +94,7 @@ impl ChatRow {
 /// An export still in the folder is read again by the next update; this is
 /// for a chat that is gone, or one counted by mistake.
 pub fn remove(dir: &Path, id: &str) -> Result<List> {
+    let _saving = saving();
     let mut book = Book::load(dir)?;
     if book.chats.remove(id).is_some() {
         book.save(dir)?;
@@ -312,17 +321,19 @@ pub fn count(dir: PathBuf, targets: Vec<Target>, handles: bool, wake: Wake) -> R
 }
 
 /// [`count`]'s work. `each` is called after each export, read or skipped.
+///
+/// Reading takes minutes, so the list is loaded again to merge into: what was
+/// counted or removed on the other People screen meanwhile stands.
 pub fn update(dir: &Path, targets: &[Target], handles: bool, each: &(dyn Fn() + Sync)) -> List {
-    let mut book = match Book::load(dir) {
-        Ok(book) => book,
-        Err(e) => {
-            return List {
-                notes: vec![format!("{e:#}; nothing was changed in it")],
-                ..List::default()
-            }
-        }
+    let unreadable = |e: anyhow::Error| List {
+        notes: vec![format!("{e:#}; nothing was changed in it")],
+        ..List::default()
     };
-    let unchanged: Vec<Seen> = book
+    let before = match Book::load(dir) {
+        Ok(book) => book,
+        Err(e) => return unreadable(e),
+    };
+    let unchanged: Vec<Seen> = before
         .chats
         .values()
         .filter_map(|c| c.export.clone())
@@ -345,8 +356,20 @@ pub fn update(dir: &Path, targets: &[Target], handles: bool, each: &(dyn Fn() + 
     });
     let read = read.into_inner().expect("read");
     let mut notes = failed.into_inner().expect("failed");
+    let _saving = saving();
+    let mut book = match Book::load(dir) {
+        Ok(book) => book,
+        Err(e) => return unreadable(e),
+    };
     if !read.is_empty() {
         for (id, chat) in read {
+            let (was, is) = (before.chats.get(&id), book.chats.get(&id));
+            let removed = was.is_some() && is.is_none();
+            // Telegram's own count, newer than any export.
+            let counted = is != was && is.is_some_and(|c| c.messages.is_some() && c.export.is_none());
+            if removed || counted {
+                continue;
+            }
             // The member list is Telegram's alone; an export does not replace it.
             let members = book
                 .chats
@@ -768,6 +791,35 @@ mod tests {
             .modified()
             .ok();
         assert_eq!(before, after, "nothing changed, nothing written");
+    }
+
+    #[test]
+    fn what_changed_while_exports_were_read_stands() {
+        let dir = temp("tga-people-meanwhile");
+        let synthetic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tga-report/tests/synthetic");
+        let target = crate::refresh::target_for(&synthetic).expect("synthetic export");
+        let id = update(&dir, std::slice::from_ref(&target), false, &|| {}).chats[0]
+            .id
+            .clone();
+
+        // `handles` differs, so the export is read again each time; `each`
+        // runs after the read and before the save, where the other writer is.
+        let list = update(&dir, std::slice::from_ref(&target), true, &|| {
+            let mut book = Book::load(&dir).expect("load");
+            book.put_members(77, "Counted meanwhile", BTreeMap::new());
+            let chat = book.chats.get_mut(&id).expect("read before");
+            chat.messages = Some([("user1".into(), ("Ana".into(), 9))].into());
+            chat.export = None;
+            book.save(&dir).expect("save");
+        });
+        assert_eq!(list.chats.len(), 2, "the other chat's count is kept");
+        let kept = Book::load(&dir).expect("load").chats[&id].clone();
+        assert_eq!(kept.export, None, "Telegram's count outranks the export");
+
+        let list = update(&dir, &[target], false, &|| {
+            remove(&dir, &id).expect("remove");
+        });
+        assert!(list.chats.iter().all(|c| c.id != id), "removed stays removed");
     }
 
     #[test]

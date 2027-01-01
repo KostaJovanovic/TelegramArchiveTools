@@ -649,6 +649,7 @@ pub async fn count_people(
             Err(None) => {}
         }
     }
+    let saving = tga_run::people::saving();
     let list = match tga_run::people::Book::load(&dir) {
         Ok(mut book) => {
             for chat in &counted {
@@ -674,6 +675,7 @@ pub async fn count_people(
             }
         }
     };
+    drop(saving);
     let _ = tx.send(Event::People(Box::new(list)));
 }
 
