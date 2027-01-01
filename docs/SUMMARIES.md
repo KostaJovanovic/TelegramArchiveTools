@@ -370,8 +370,11 @@ view now opens on **Catch up**, and the single-chat form is its second page,
   A clock time would lose what a late sync brings in. An edit is not news:
   a message belongs to the update that first stored it. A chat never caught up
   starts at the last `FIRST_DAYS` (3) days. A run still going is left out.
-- **Only a saved summary moves the bookmark**; a chat that failed is read
-  again next time. "Nothing new" moves it too: the updates were read.
+- **Only a saved, whole summary moves the bookmark**; a chat that failed, or
+  whose summary lacks a part the model never answered for, is read again next
+  time. "Nothing new" moves it too: the updates were read. What a summary
+  lacks — parts, an ending, photos, recordings — is said under its card in
+  One chat's words (`summary::missing`), and kept in the record.
 - **One shape for every chat: `Length::Brief`** — one bold line with the
   gist, then 2–6 cited bullets, most important first. *Forums* is one switch
   for the run: *Whole chat* or *Topic by topic* (`catchup_by_topic`), a
@@ -402,7 +405,8 @@ view now opens on **Catch up**, and the single-chat form is its second page,
   Today opens on it). On Catch up it decides what is **read**, not which
   chats: every chat has a last 24 hours, so "every chat with news" still
   means news since the last catch-up (`News::fresh`), and a saved 24-hour
-  brief moves the bookmark like any other. A card remembers its hours
+  brief moves the bookmark when those hours hold everything added since it:
+  older days nobody has read stay news. A card remembers its hours
   (`Card::after`), so *Ask about these days* opens One chat on 24 h.
 - **Where the span counts from is a tick box**, under the Days row of both
   pages: *From each chat's last message, not from now* (`summary_from_last`,
@@ -411,8 +415,8 @@ view now opens on **Catch up**, and the single-chat form is its second page,
   last message, Catch up counted 3 and 7 days from today. Now *24 h* and *N
   days* both follow the box on both pages; *Since last* and *Dates* ignore it
   and grey it out. Ticked, Catch up picks chats by news since the last
-  catch-up (as for *Since last*) and moves the bookmark when it saves; a chat
-  never caught up is picked if its own span has anything. Unticked, the span
+  catch-up (as for *Since last*) and, when it saves, moves the bookmark if the
+  span holds everything added since it; a chat never caught up is picked if its own span has anything. Unticked, the span
   is the calendar's (`summary::clock_hours`, `Days::window(today)`): chats are
   picked by whether they said anything in it, and the bookmark stays put.
 

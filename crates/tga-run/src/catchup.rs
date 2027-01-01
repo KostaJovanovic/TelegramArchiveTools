@@ -403,6 +403,27 @@ pub struct Card {
     pub parts: usize,
     pub cut: bool,
     pub unread_photos: usize,
+    /// Recordings not written down.
+    pub unheard: usize,
+}
+
+impl Card {
+    /// What the summary is missing ([`summary::missing`]), as one line; empty
+    /// when it is whole.
+    pub fn missing(&self) -> String {
+        let all = summary::missing(
+            (self.failed, self.parts),
+            self.cut,
+            self.unread_photos,
+            self.unheard,
+        )
+        .join("; ");
+        let mut chars = all.chars();
+        chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    }
 }
 
 /// A catch-up finished.
@@ -468,6 +489,7 @@ struct Prepared {
     /// The chat's last 24 hours: what was sent after this.
     after: Option<i64>,
     unread_photos: usize,
+    unheard: usize,
     words: Vec<tga_sum::Word>,
 }
 
@@ -611,9 +633,9 @@ fn run(
             ));
             continue;
         }
-        // **Only a summary that was saved moves the bookmark**: a chat that
-        // failed is read again next time.
-        if let Some((chat, t)) = through[*i] {
+        // **Only a whole summary that was saved moves the bookmark**: a chat
+        // that failed, or a part of it, is read again next time.
+        if let Some((chat, t)) = through[*i].filter(|_| summary.failed == 0) {
             if let Err(e) = set_bookmark(&p.home, chat, t) {
                 say(format!("The bookmark was not saved: {e}"));
             }
@@ -629,6 +651,7 @@ fn run(
             parts: summary.parts,
             cut: summary.cut,
             unread_photos: p.unread_photos,
+            unheard: p.unheard,
         };
         kept.push(record_card(&groups[*i], p.chat_id, &card));
         tx.send(Progress::Group(*i, Step::Done(Ok(card))));
@@ -647,8 +670,10 @@ fn run(
 }
 
 /// Read one chat's days for the model. With them, the bookmark the chat
-/// moves to — `(chat id, update stamp)` — when this is a catch-up since the
-/// last; `None` for days that are not.
+/// moves to — `(chat id, update stamp)` — when they hold everything its
+/// updates added since the bookmark it has: always so since the last
+/// catch-up, and for a chat's own last hours or days when nothing older is
+/// unread. `None` when they do not, or are days on the calendar.
 #[allow(clippy::type_complexity)]
 fn prepare(
     group: &Group,
@@ -664,10 +689,30 @@ fn prepare(
     let chat_id = chat_id_of(group, &reader)?;
     let mut mark = None;
     let own = chats_own(options.days, options.from_last);
+    // What a span of the chat's own has to hold for the bookmark to move.
+    let unread: HashSet<i64> = match (bookmark(&group.home, chat_id), options.days) {
+        (Some(b), Days::Hours24 | Days::Last(_)) if own => {
+            match reader.last_update(chat_id).map_err(err)? {
+                Some(t) => reader
+                    .added_by_updates(chat_id, Some(b), t)
+                    .map_err(err)?
+                    .1
+                    .into_iter()
+                    .collect(),
+                None => HashSet::new(),
+            }
+        }
+        _ => HashSet::new(),
+    };
+    let holds = |chat: &Chat, read: &dyn Fn(&tga_read::Msg) -> bool| {
+        let msgs = &chat.export.msgs;
+        msgs.iter().all(|m| !unread.contains(&m.id) || read(m))
+    };
     if options.days == Days::Hours24 {
-        // Reading a chat's own last day is catching up on it: the bookmark
-        // moves as it does for "since the last". The last 24 hours of the
-        // calendar are not, and leave it where it is.
+        // Reading a chat's own last day is catching up on it, when nothing
+        // older is unread: the bookmark moves as it does for "since the
+        // last". The last 24 hours of the calendar are not, and leave it
+        // where it is.
         let mark = if own {
             reader
                 .last_update(chat_id)
@@ -686,6 +731,7 @@ fn prepare(
         let Some((after, from, to)) = hours else {
             return Ok((None, mark));
         };
+        let mark = mark.filter(|_| holds(&chat, &|m| m.unix > after));
         let rows = chat.rows_where(|m| m.unix > after, None);
         return finish(
             group,
@@ -704,7 +750,7 @@ fn prepare(
     // Either the ids the updates added, whose days are read, or the days.
     let mut added: Option<HashSet<i64>> = None;
     // A chat's own last N days end on its newest message's day, and reading
-    // them is catching up on it, so the bookmark moves.
+    // them is catching up on it as for its last day above.
     let end = match options.days {
         Days::Last(_) if own => {
             mark = reader
@@ -761,6 +807,7 @@ fn prepare(
     let (Some(&from), Some(&to)) = (days.first(), days.last()) else {
         return Ok((None, mark));
     };
+    let mark = mark.filter(|_| holds(&chat, &|m| days.contains(&m.when.date())));
     let rows = chat.rows_where(|m| days.contains(&m.when.date()), None);
     finish(
         group,
@@ -799,12 +846,13 @@ fn finish(
     if server.links {
         summary::read_links(chat, &mut rows, lang, cancel, say)?;
     }
-    let unread_photos = if server.photos {
-        let unread = summary::read_photos(chat, &mut rows, server, keeper, cancel, say)?;
-        summary::read_speech(chat, &mut rows, server, keeper, cancel, say)?;
-        unread
+    let (unread_photos, unheard) = if server.photos {
+        (
+            summary::read_photos(chat, &mut rows, server, keeper, cancel, say)?,
+            summary::read_speech(chat, &mut rows, server, keeper, cancel, say)?,
+        )
     } else {
-        0
+        (0, 0)
     };
     Ok(Some(Prepared {
         chat_id,
@@ -817,6 +865,7 @@ fn finish(
         to,
         after,
         unread_photos,
+        unheard,
         words: chat.words_with(server.revision.as_deref()),
     }))
 }
@@ -846,6 +895,11 @@ fn record_card(group: &Group, chat_id: i64, card: &Card) -> Value {
         "file": card.path.to_string_lossy(),
         "text": card.text,
         "after": card.after,
+        "failed": card.failed,
+        "parts": card.parts,
+        "cut": card.cut,
+        "unread_photos": card.unread_photos,
+        "unheard": card.unheard,
     })
 }
 
@@ -915,6 +969,7 @@ pub fn read_record(path: &Path) -> Option<Record> {
         .as_array()?
         .iter()
         .filter_map(|c| {
+            let n = |k: &str| c.get(k).and_then(Value::as_u64).unwrap_or(0) as usize;
             Some((
                 Group {
                     path: PathBuf::from(s(c, "database")),
@@ -925,14 +980,15 @@ pub fn read_record(path: &Path) -> Option<Record> {
                 Card {
                     from: day(c, "from")?,
                     to: day(c, "to")?,
-                    messages: c.get("messages").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    messages: n("messages"),
                     text: s(c, "text"),
                     path: PathBuf::from(s(c, "file")),
                     after: c.get("after").and_then(Value::as_i64),
-                    failed: 0,
-                    parts: 0,
-                    cut: false,
-                    unread_photos: 0,
+                    failed: n("failed"),
+                    parts: n("parts"),
+                    cut: c.get("cut").and_then(Value::as_bool).unwrap_or(false),
+                    unread_photos: n("unread_photos"),
+                    unheard: n("unheard"),
                 },
             ))
         })
@@ -1144,6 +1200,25 @@ mod tests {
         assert!(found.after.is_some());
         assert_eq!(mark, Some((4343, 200)));
 
+        // With the 14th's messages unread too, its last day is not all there
+        // is to catch up on, and its last three days are.
+        set_bookmark(&g.home, 4343, 50).unwrap();
+        for (days, want) in [
+            (Days::Hours24, None),
+            (Days::Last(1), None),
+            (Days::Last(3), Some((4343, 200))),
+        ] {
+            let options = Options {
+                days,
+                ..options.clone()
+            };
+            let server = quiet_server();
+            let (found, mark) =
+                prepare(&g, &options, &server, &keeper, &never, today, &|_| {}).unwrap();
+            assert!(found.is_some());
+            assert_eq!(mark, want, "{days:?}");
+        }
+
         // Days on the calendar ignore the bookmark.
         assert_eq!(news(&g, Days::Last(1), false, today).unwrap().messages, 2);
         assert_eq!(
@@ -1157,6 +1232,109 @@ mod tests {
             .messages,
             2
         );
+        let _ = std::fs::remove_dir_all(g.home.parent().unwrap());
+    }
+
+    /// A stand-in for the model server: it refuses the first part's notes,
+    /// answers every other call, and counts a character as 100 tokens so
+    /// that four short messages are several parts.
+    fn model_refusing_one_part() -> u16 {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut refused = false;
+            for conn in listener.incoming().flatten() {
+                let mut conn = BufReader::new(conn);
+                let mut first = String::new();
+                conn.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut h = String::new();
+                    conn.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                conn.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let mut status = 200;
+                let answer = if first.contains("/health") {
+                    json!({"status": "ok"}).to_string()
+                } else if first.contains("/props") {
+                    json!({"model_path": "gemma.gguf",
+                           "default_generation_settings": {"n_ctx": 10_000_000}})
+                    .to_string()
+                } else if first.contains("/tokenize") {
+                    let n = body["content"].as_str().unwrap_or_default().len() * 100;
+                    json!({"tokens": vec![0; n]}).to_string()
+                } else if body.get("response_format").is_none() {
+                    let piece = json!({"choices": [{"delta": {"content": "**Gist.**"},
+                                                    "finish_reason": "stop"}]});
+                    format!("data: {piece}\n\ndata: [DONE]\n\n")
+                } else if !std::mem::replace(&mut refused, true) {
+                    status = 400;
+                    json!({"error": {"message": "no"}}).to_string()
+                } else {
+                    let notes = json!({"notes": [{"day": "2026-10-16", "weight": "major",
+                                                  "what": "Something.", "ids": [4]}]});
+                    json!({"choices": [{"message": {"content": notes.to_string()}}]}).to_string()
+                };
+                let _ = write!(
+                    conn.get_mut(),
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_part_without_an_answer_leaves_the_bookmark_and_is_on_the_record() {
+        let g = synced_twice("part");
+        set_bookmark(&g.home, 4343, 50).unwrap();
+        let options = Options {
+            days: Days::SinceLast,
+            from_last: true,
+            by_topic: false,
+            lang: Lang::English,
+        };
+        let server = Server {
+            port: model_refusing_one_part(),
+            ..quiet_server()
+        };
+        let catch_up = || {
+            let (tx, rx) = channel();
+            let wake: Wake = Arc::new(|| {});
+            let done = run(
+                std::slice::from_ref(&g),
+                &options,
+                &server,
+                &Keeper::new(),
+                &g.home.join("Catch-ups"),
+                &AtomicBool::new(false),
+                &Waking { tx, wake },
+            )
+            .unwrap();
+            let card = rx.try_iter().find_map(|p| match p {
+                Progress::Group(0, Step::Done(Ok(card))) => Some(card),
+                _ => None,
+            });
+            (card.expect("written"), done.record.expect("recorded"))
+        };
+        let (card, record) = catch_up();
+        assert!(card.failed == 1 && card.parts > 1, "{card:?}");
+        assert_eq!(read_record(&record).unwrap().cards[0].1, card);
+        assert_eq!(bookmark(&g.home, 4343), Some(50), "read again next time");
+        // The next time every part answers.
+        let (card, _) = catch_up();
+        assert_eq!((card.failed, card.missing().as_str()), (0, ""));
+        assert_eq!(bookmark(&g.home, 4343), Some(200));
         let _ = std::fs::remove_dir_all(g.home.parent().unwrap());
     }
 
@@ -1278,11 +1456,17 @@ mod tests {
             text: "**Gist.**\n- A thing [#3]".into(),
             path: PathBuf::from("X/analysis/summaries/a.md"),
             after: Some(1_760_000_000),
-            failed: 0,
-            parts: 0,
-            cut: false,
-            unread_photos: 0,
+            failed: 1,
+            parts: 4,
+            cut: true,
+            unread_photos: 2,
+            unheard: 1,
         };
+        assert_eq!(
+            card.missing(),
+            "1 of 4 parts got no answer and are missing; the answer hit its length limit \
+             and stops short; the text in 2 photos was not read; 1 recording not written down"
+        );
         let at = chrono::Local::now();
         let path = write_record(
             &dir,

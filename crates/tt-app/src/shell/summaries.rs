@@ -843,29 +843,9 @@ impl SummariesState {
                             "Saved as {}",
                             f.path.file_name().unwrap_or_default().to_string_lossy()
                         );
-                        if f.summary.failed > 0 {
-                            self.status.push_str(&format!(
-                                " — {} of {} parts got no answer and are missing",
-                                f.summary.failed, f.summary.parts
-                            ));
-                        }
-                        if f.summary.cut {
-                            self.status
-                                .push_str(" — the answer hit its length limit and stops short");
-                        }
-                        if f.unread_photos > 0 {
-                            self.status.push_str(&format!(
-                                " — the text in {} photo{} was not read",
-                                f.unread_photos,
-                                if f.unread_photos == 1 { "" } else { "s" }
-                            ));
-                        }
-                        if f.unheard > 0 {
-                            self.status.push_str(&format!(
-                                " — {} recording{} not written down",
-                                f.unheard,
-                                if f.unheard == 1 { "" } else { "s" }
-                            ));
+                        let parts = (f.summary.failed, f.summary.parts);
+                        for what in run::missing(parts, f.summary.cut, f.unread_photos, f.unheard) {
+                            self.status.push_str(&format!(" — {what}"));
                         }
                         self.shown = Some(f.path);
                         if let Some(p) = &self.picked {

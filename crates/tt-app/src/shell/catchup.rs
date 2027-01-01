@@ -10,8 +10,8 @@
 //! written.
 //!
 //! **"Since the last catch-up" is counted in database updates**: see
-//! `tga_run::catchup`. Each chat keeps its own bookmark, and only a summary
-//! that was saved moves it.
+//! `tga_run::catchup`. Each chat keeps its own bookmark, and only a whole
+//! summary that was saved, of everything new, moves it.
 //!
 //! A card's **Ask about these days** opens the chat on the One chat page, on
 //! the same days, with the card's summary and the question box under it.
@@ -1239,6 +1239,13 @@ impl Shell {
                         }
                     }
                     if let CardState::Done(done) = &card.state {
+                        let missing = done.missing();
+                        if !missing.is_empty() {
+                            ui.add_space(space::STEP);
+                            block(ui, |ui| {
+                                ui.add(egui::Label::new(meta(missing, &p)).wrap());
+                            });
+                        }
                         ui.add_space(space::STEP);
                         row(ui, |ui| {
                             if button(ui, "Copy", true, false, &p).clicked() {

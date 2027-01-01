@@ -949,6 +949,39 @@ pub struct Finished {
     pub unheard: usize,
 }
 
+/// What a summary is missing, a phrase each: One chat's status line and a
+/// catch-up's card say the same.
+pub fn missing(
+    (failed, parts): (usize, usize),
+    cut: bool,
+    unread_photos: usize,
+    unheard: usize,
+) -> Vec<String> {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    let mut out = Vec::new();
+    if failed > 0 {
+        out.push(format!(
+            "{failed} of {parts} parts got no answer and are missing"
+        ));
+    }
+    if cut {
+        out.push("the answer hit its length limit and stops short".into());
+    }
+    if unread_photos > 0 {
+        out.push(format!(
+            "the text in {unread_photos} photo{} was not read",
+            s(unread_photos)
+        ));
+    }
+    if unheard > 0 {
+        out.push(format!(
+            "{unheard} recording{} not written down",
+            s(unheard)
+        ));
+    }
+    out
+}
+
 /// A summary being written: its events, and the switch that stops it.
 pub struct Job {
     pub events: Receiver<Progress>,
