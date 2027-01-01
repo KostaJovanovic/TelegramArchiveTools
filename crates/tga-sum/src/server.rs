@@ -374,7 +374,7 @@ impl Keeper {
             };
             return Err(Error::Bad(format!(
                 "The server on 127.0.0.1:{port} has {name} loaded, not {}. Stop it, or \
-                 choose another port in Settings › Summaries.",
+                 choose another port in Settings › Advanced.",
                 want.name()
             )));
         }
@@ -392,7 +392,7 @@ impl Keeper {
         for (what, path) in [("llama-server", &launch.exe), ("model", &launch.model)] {
             if !path.is_absolute() || !path.is_file() {
                 return Err(Error::Bad(format!(
-                    "The {what} file is not there: {}. Choose it in Settings › Summaries.",
+                    "The {what} file is not there: {}. Choose it in Settings.",
                     path.display()
                 )));
             }

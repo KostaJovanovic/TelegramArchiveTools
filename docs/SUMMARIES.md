@@ -73,7 +73,7 @@ What changed from the plan below while building it:
   - **Not like ReVision:** no image decoder is linked, so WebP is skipped and
     no photo is shrunk to 1,920 px; and a capital in a word that is not all
     capitals stays capital in the Cyrillic fix (`Йован` → `Јован`).
-  - **Off switch:** Settings › Summaries › Read text in photos
+  - **Off switch:** Settings › Summaries › Read photos and recordings
     (`summary_photos`, on by default).
 - **Linked pages are read (2026-10-20, the account holder's ask: "use the
   same system" as ReVision).** `tga-links` ports ReVision's
@@ -529,8 +529,8 @@ reuse each other's parts.
 
 ## The model server
 
-Settings › Summaries: the models folder, the model (a dropdown of the
-folder's), `llama-server.exe` (blank: the one in the folder), port (8080),
+Settings › Summaries: the models folder and the model (a dropdown of the
+folder's). Settings › Advanced: `llama-server.exe` (blank: the one in the folder), port (8080),
 arguments, idle unload (2 min). See `docs/MODELS.md` for what goes in the
 folder.
 

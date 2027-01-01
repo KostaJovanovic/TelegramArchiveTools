@@ -27,6 +27,10 @@ use tgx_ui::tokens::space;
 /// The Analysis view's rows are this tall too, and read it from here.
 pub(super) const ROW_HEIGHT: f32 = 46.0;
 
+/// Above a row's title, so that it and the caption under it sit in the middle
+/// of [`ROW_HEIGHT`]: a layout that runs down starts at the top of its row.
+pub(super) const ROW_TOP: f32 = 6.0;
+
 /// How wide the filter box is.
 ///
 /// **Fixed, not the panel's width.** Stretched across a window it advertises
@@ -466,6 +470,7 @@ impl Shell {
                 // read as two rows rather than one chat with a subtitle.
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add_space(ROW_TOP);
                     ui.add(egui::Label::new(text(&chat.title, &p)).truncate());
                     // The caption is the kind and the last activity. **The date
                     // is half its point**: the default sort is Recent activity,

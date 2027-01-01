@@ -26,7 +26,7 @@ and, under the newest release's **Assets**, take:
   in both names. The second holds the CUDA runtime the first needs.
 - **AMD or Intel card:** `llama-…-bin-win-vulkan-x64.zip`.
 
-Unzip into the same folder inside the models folder. **Settings › Summaries ›
+Unzip into the same folder inside the models folder. **Settings › Advanced ›
 Model server** names the `llama-server.exe` it found. A newer release later is
 the same steps: unzip it, and delete the old folder.
 
@@ -73,7 +73,7 @@ folder of their own inside the models folder, e.g. `paddleocr-vl\`:
 - `chat_template.jinja`, if the repository has one.
 
 Its own folder matters: there, a projector with any name counts as the OCR's.
-Turn the reading off with **Settings › Summaries › Read text in photos**.
+Turn the reading off with **Settings › Summaries › Read photos and recordings**.
 
 ## If it does not start
 

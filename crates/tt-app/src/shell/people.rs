@@ -18,7 +18,7 @@ use tgx_ui::components::{
 };
 use tgx_ui::tokens::{space, Palette};
 
-use super::chats::ROW_HEIGHT;
+use super::chats::{ROW_HEIGHT, ROW_TOP};
 
 /// A cell is never narrower than this; the grid takes as many as fit.
 const CELL_W: f32 = 280.0;
@@ -237,6 +237,7 @@ impl People {
                             }
                             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add_space(ROW_TOP);
                                 ui.add(egui::Label::new(text(&chat.title, p).strong()).truncate());
                                 ui.add(egui::Label::new(meta(caption(chat, now), p)).truncate());
                             });

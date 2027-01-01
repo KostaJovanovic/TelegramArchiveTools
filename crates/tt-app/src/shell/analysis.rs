@@ -35,7 +35,7 @@ use tgx_ui::tokens::{space, Palette};
 // Every row is this tall — **the chat list's own constant**, not a copy of its
 // value, so a title over a caption sits the same in both views and changing
 // one cannot leave the other behind.
-use super::chats::ROW_HEIGHT;
+use super::chats::{ROW_HEIGHT, ROW_TOP};
 use super::people::Asked;
 
 /// How wide the filter and the search box are. **Fixed**, for the chat list's
@@ -818,6 +818,7 @@ impl Analysis {
                 // Title over caption, one block.
                 ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add_space(ROW_TOP);
                     ui.add(egui::Label::new(text(&entry.title, p)).truncate());
                     ui.add(egui::Label::new(meta(entry.caption(now), p)).truncate());
                 });

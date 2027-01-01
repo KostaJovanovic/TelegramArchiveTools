@@ -983,7 +983,7 @@ impl ListState {
             )),
             ListState::SignedInNothingLoaded => Some(EmptyState::new(
                 "No chats loaded",
-                Some("Press Refresh chats to fetch them.".into()),
+                Some("Press Reload to fetch them.".into()),
             )),
             ListState::AccountHasNoChats => Some(EmptyState::new(
                 "This account has no chats",

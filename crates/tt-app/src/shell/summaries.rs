@@ -1182,7 +1182,7 @@ impl Shell {
         let port = self.settings.summary_port;
         let who = h.who();
         let what = if !h.is_llama() {
-            format!("Port {port} is taken by {who}. Choose another port in Settings › Summaries.")
+            format!("Port {port} is taken by {who}. Choose another port in Settings › Advanced.")
         } else if !h.ready {
             format!("{who} is loading a model on port {port}.")
         } else if server::is_gemma(&h.model) {
