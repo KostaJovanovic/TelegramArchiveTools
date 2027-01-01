@@ -174,6 +174,7 @@ mod tests {
             emoji: emoji.into(),
             count,
             named: named.iter().map(|k| k.to_string()).collect(),
+            names: vec![String::new(); named.len()],
         });
         m
     }
@@ -185,6 +186,7 @@ mod tests {
             emoji: "5368324170671202286".into(),
             count: 1,
             named: vec![],
+            names: vec![],
         });
         let export = export(vec![
             reacted(1, "user1", at(1, 9, 0), "\u{1F44D}", 3, &["user2", "user3"]),

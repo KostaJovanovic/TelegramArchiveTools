@@ -69,6 +69,7 @@ pub fn reaction(count: i64, named: &[&str]) -> Reaction {
         emoji: "\u{1F44D}".into(),
         count,
         named: named.iter().map(|k| k.to_string()).collect(),
+        names: vec![String::new(); named.len()],
     }
 }
 

@@ -57,6 +57,9 @@ pub struct Reaction {
     /// list. It caps at three per *message* unless the export asked for the
     /// full one, and people who react anonymously are in it at no setting.
     pub named: Vec<String>,
+    /// What each of `named` was called, in the same order. For somebody who
+    /// reacts and never posts it is the only name the export has.
+    pub names: Vec<String>,
 }
 
 /// Desktop's `poll` object: the question, and each answer with its tally.
@@ -688,19 +691,20 @@ pub fn one(raw: &Value, topic: usize, root: Option<i64>) -> Option<Msg> {
                     }
                 }
             };
-            let named = match entry.get("recent") {
+            let (named, names) = match entry.get("recent") {
                 Some(Value::Array(recent)) => recent
                     .iter()
                     .filter(|r| r.is_object())
-                    .map(|r| as_text(r.get("from_id")))
-                    .filter(|s| !s.is_empty())
-                    .collect(),
-                _ => Vec::new(),
+                    .map(|r| (as_text(r.get("from_id")), as_text(r.get("from"))))
+                    .filter(|(key, _)| !key.is_empty())
+                    .unzip(),
+                _ => (Vec::new(), Vec::new()),
             };
             out.reactions.push(Reaction {
                 emoji,
                 count: as_int(entry.get("count")),
                 named,
+                names,
             });
         }
     }
