@@ -31,9 +31,10 @@ pub fn said(stats: &Stats) -> String {
         let top = &kinds[0];
         let skip_note = if skipped > 0 {
             format!(
-                " {} of those attachments were over the export&#8217;s size limit, \
-                 so they are described in the archive but their bytes are not on \
-                 disk. The totals are what was shared, which includes them.",
+                " {} of those attachments were not saved: over the export&#8217;s \
+                 size limit, left out with media turned off, or failed to \
+                 download. They are described in the archive but their bytes are \
+                 not in it. The totals are what was shared, which includes them.",
                 thousands(skipped)
             )
         } else {

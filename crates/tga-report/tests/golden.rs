@@ -311,7 +311,7 @@ fn the_golden_exercises_the_cases_it_was_built_for() {
             // The fixture has a member list; it just dates nobody.
             "The member list carries no join dates, so arrivals cannot be dated",
         ),
-        ("skipped media", "of those attachments were over the"),
+        ("skipped media", "of those attachments were not saved"),
         ("a quantile caption", "Five shades, one per fifth"),
         (
             "the streak",
