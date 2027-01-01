@@ -247,7 +247,7 @@ fn table_all(headers: &[(&str, bool)], rows: &[Vec<String>]) -> String {
 
 /// A cell whose text does not sort as it reads — a size, a wait, a date — with
 /// the value that does. Under a numeric header that is a number; under a text
-/// one, text in order, which an ISO date is.
+/// one, text in order, which an ISO date and a zero-padded number are.
 fn sorts_as(value: impl std::fmt::Display, shown: &str) -> String {
     format!(
         "<span data-v=\"{}\">{}</span>",

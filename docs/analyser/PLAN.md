@@ -436,6 +436,14 @@ report against the live chat and quietly loses. `versions` and `runs` are read
 but not modelled — the report has no section for an edit history, and inventing
 one was not this change.
 
+**A member is somebody on the current list.** The `participants` table keeps
+everybody it has ever seen, and every one of them used to count as a member, so
+the group looked bigger than it is and nobody had ever left. `participants_of`
+now says who is on the newest whole list: a read that broke off or stopped at the
+member limit cannot say who left, so it only adds to the whole one before it. The
+rest are `Export::past_members`: people with a name and a handle, in no member
+count.
+
 Two smaller decisions:
 
 - **Read-only, always.** Opening SQLite for writing takes a lock and can write

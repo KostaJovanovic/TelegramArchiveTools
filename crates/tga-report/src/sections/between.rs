@@ -118,7 +118,7 @@ pub fn between(stats: &Stats) -> String {
                 format!("{hour:02}:00"),
                 thousands(*n),
                 if *n >= floor {
-                    sorts_as(median, &duration(*median as f64))
+                    sorts_as(format_args!("{median:09}"), &duration(*median as f64))
                 } else {
                     "&#8212;".to_string()
                 },
@@ -343,7 +343,7 @@ pub fn between(stats: &Stats) -> String {
                 + &data_view(
                     "Answer times, as numbers",
                     &table_all(
-                        &[("Hour", false), ("Replies", true), ("Median", true)],
+                        &[("Hour", false), ("Replies", true), ("Median", false)],
                         &answer_rows,
                     )
                 )),
