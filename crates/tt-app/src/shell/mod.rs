@@ -181,6 +181,8 @@ pub struct Shell {
     signing_out: bool,
     /// Reset settings has been pressed once; the next press does it.
     reset_armed: bool,
+    /// Settings' Advanced section is unfolded. Not kept between launches.
+    advanced_open: bool,
     /// The stored zoom changed under the window — a reset — and the context
     /// has not been told. `track_window` would otherwise copy the old zoom
     /// straight back into the settings on the next frame.
@@ -448,6 +450,7 @@ impl Shell {
             sign_out_armed: false,
             signing_out: false,
             reset_armed: false,
+            advanced_open: shot::advanced(),
             zoom_stale: false,
             tray: None,
             tray_failed: false,
@@ -837,7 +840,7 @@ fn schedule_from(settings: &Settings, now: std::time::Instant) -> Option<std::ti
 /// `u32`s. Raw because a PNG encoder is a dependency this app has no other use
 /// for; `tools/shot.ps1` turns it into an image.
 ///
-/// `TGX_SHOT_VIEW=chats|settings|queue|viewer|analysis|summaries` picks which view to draw
+/// `TGX_SHOT_VIEW=chats|settings|advanced|queue|viewer|analysis|summaries` picks which view to draw
 /// first, `TGX_SHOT_DB=<part of a title>` which database the viewer opens, and
 /// `TGX_SHOT_ANALYSIS=<folder>` which folder Analysis lists — never the
 /// real destination, which is other people's chat titles.
@@ -918,13 +921,18 @@ mod shot {
     pub(super) fn view() -> Option<View> {
         match std::env::var("TGX_SHOT_VIEW").ok()?.as_str() {
             "chats" => Some(View::Chats),
-            "settings" => Some(View::Settings),
+            "settings" | "advanced" => Some(View::Settings),
             "queue" | "activity" => Some(View::Queue),
             "viewer" => Some(View::Viewer),
             "analysis" => Some(View::Analysis),
             "summaries" | "onechat" => Some(View::Summaries),
             _ => None,
         }
+    }
+
+    /// Settings with Advanced unfolded.
+    pub(super) fn advanced() -> bool {
+        path().is_some() && std::env::var("TGX_SHOT_VIEW").is_ok_and(|v| v == "advanced")
     }
 
     /// Summaries on its One chat page rather than Catch up.

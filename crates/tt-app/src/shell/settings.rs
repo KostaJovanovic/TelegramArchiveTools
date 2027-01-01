@@ -1,28 +1,22 @@
-//! The settings panel: one column down the middle, every setting one box,
-//! every explanation behind its own `?`.
+//! The settings panel: one column, one line per setting, every longer
+//! explanation behind its own `?`.
 //!
-//! **Laid out like a game's options screen, on purpose** (2026-10-16, the
-//! account holder's ask, after calling the two-column panel bad). A setting is
-//! one wide box reading `Name: Value`; a click moves it to the next value and a
-//! right-click to the one before. A number, a date or a path is the same box
-//! with a field in it. Beside each box is a square `?` holding what the line
-//! under every setting used to say, and the longer explanation where there was
-//! one. The column scrolls; nothing else does.
+//! **The name on the left, what it is set to on the right.** It was a column
+//! of some forty boxes with `Name: Value` centred in each, where On and Off
+//! were one short word apart and no two values stood under each other. Now a
+//! switch is a tick box with its word beside it, a choice shows all its
+//! options with one filled, and a number or a date is a field — all ending at
+//! one right edge, so what is on can be read by running down it. The whole
+//! line is the switch, not just its box.
 //!
-//! # What the earlier passes got wrong
+//! **What people change is on the page; the rest is under Advanced**, folded
+//! away until asked for: page size, caps, what a report embeds, the model
+//! server, the folder checks. Their keys in `settings.json` are where they
+//! always were.
 //!
-//! **Two columns of rows, each with a sentence under it.** Every setting was a
-//! name, a sentence and a control at three different x positions, in two
-//! columns, so there was no one line for the eye to run down. One column, one
-//! box per setting with its state written inside it, is that line.
-//!
-//! **A `[?]` beside a bare switch made every switch a question.** That was
-//! tried and taken back once. The difference now is that the box already says
-//! what the setting is set to in words — `Download media: On` — so the `?` is
-//! only ever for *why*, never for *what is this*.
-//!
-//! **Folder and Database replace each other**, they are not dimmed: the boxes
-//! under Format are the chosen format's alone.
+//! **Folder and Database replace each other**, they are not dimmed: the lines
+//! under Format are the chosen format's alone. What the choice means is said
+//! under it, in the open, because every run depends on it.
 //!
 //! **There is no "Chats at once".** This engine exports one chat at a time, and
 //! a control that is enabled and does nothing teaches that the interface is
@@ -31,7 +25,10 @@
 
 use super::{list, Shell, THEMES};
 use eframe::egui::{self, Align, Layout, Margin, Response, Sense, Stroke, Ui};
-use tgx_ui::components::{action, button, eyebrow, field, meta, text, GUTTER};
+use std::path::{Path, PathBuf};
+use tgx_ui::components::{
+    action, button, disclosure, eyebrow, field, meta, rule, segmented, text, tick_box, GUTTER,
+};
 use tgx_ui::tokens::{space, window, Palette};
 
 /// The seven media categories Desktop offers, with the labels shown for each.
@@ -126,8 +123,7 @@ impl Shell {
             ))
             .wrap(),
         );
-        let width = ui.available_width();
-        if option_box(ui, width, "Replace it with these settings", true, &p).clicked() {
+        if button(ui, "Replace it with these settings", true, false, &p).clicked() {
             tgx_tg::config::allow_settings_overwrite();
             self.commit_settings();
             self.status = "Settings saved over the unreadable file".into();
@@ -175,13 +171,12 @@ impl Shell {
         let db = self.settings.export_db;
         section(ui, "What an export contains", &p);
 
-        if let Some(i) = cycle(
+        if let Some(i) = choice(
             ui,
             "export_db",
             "Format",
             &["Folder", "Database"],
             usize::from(db),
-            true,
             MODE_HELP,
             &p,
         ) {
@@ -189,18 +184,14 @@ impl Shell {
             // A sync that came due in Folder format stopped the clock.
             self.arm_schedule(std::time::Instant::now());
         }
+        note(
+            ui,
+            "Folder is a fresh copy each time. Database adds to one file, and keeps messages \
+             later deleted or edited.",
+            &p,
+        );
 
         if db {
-            if self.number(
-                ui,
-                "reread_window",
-                "Messages to re-read",
-                "How far back each sync looks again. 0 is new messages only.",
-                true,
-                |f| &mut f.reread_window,
-            ) {
-                self.commit_settings();
-            }
             if switch(
                 ui,
                 "reread_all",
@@ -243,13 +234,12 @@ impl Shell {
                 .iter()
                 .position(|k| *k == self.settings.profile_photos)
                 .unwrap_or(1);
-            if let Some(i) = cycle(
+            if let Some(i) = choice(
                 ui,
                 "profile_photos",
                 "Profile pictures",
                 &["Off", "Current", "History"],
                 at,
-                true,
                 PHOTOS_HELP,
                 &p,
             ) {
@@ -277,16 +267,6 @@ impl Shell {
                     self.toggle_setting(flip);
                 }
             }
-            if self.number(
-                ui,
-                "page_size",
-                "Messages per page",
-                "Desktop's default is 1,000. Held between 50 and 20,000.",
-                true,
-                |f| &mut f.page_size,
-            ) {
-                self.commit_settings();
-            }
             self.date_rows(ui);
         }
 
@@ -306,16 +286,6 @@ impl Shell {
             if switch(ui, key, label, on, true, why, &p) {
                 self.toggle_setting(move |s| set_extra(s, key, !extra(s, key)));
             }
-        }
-        if self.number(
-            ui,
-            "member_limit",
-            "Member list cap",
-            "Stop the member list after this many. 0 is no cap.",
-            self.settings.member_roster,
-            |f| &mut f.member_limit,
-        ) {
-            self.commit_settings();
         }
         // Not among the extras: they are requests, and this costs none — it
         // changes which of two names already in hand gets written.
@@ -354,21 +324,30 @@ impl Shell {
         // so they share one `?`, on the first line.
         let mut toggled: Option<&'static str> = None;
         for (n, pair) in MEDIA_LABELS.chunks(2).enumerate() {
-            let why = (n == 0).then_some(
-                "Which kinds of file to download. A kind left off is recorded as Desktop \
-                 records one it skipped.",
-            );
-            let kinds = &self.settings.media_kinds;
-            option(ui, "media_kinds", why, &p, |ui, width| {
-                let half = (width - ui.spacing().item_spacing.x) / 2.0;
-                for (key, label) in pair {
-                    let on = kinds.iter().any(|k| k == key);
-                    let caption = format!("{label}: {}", on_off(on));
-                    if option_box(ui, half, &caption, media_on, &p).clicked() {
-                        toggled = Some(*key);
-                    }
+            let (rect, mut inside) = strip(ui, &p);
+            if n == 0 {
+                help_mark(
+                    &mut inside,
+                    rect,
+                    "media_kinds",
+                    "Which kinds of file to download. A kind left off is recorded as Desktop \
+                     records one it skipped.",
+                    &p,
+                );
+            }
+            let room = value_side(rect);
+            let half = (room.width() - space::BREAK) / 2.0;
+            for (i, (key, label)) in pair.iter().enumerate() {
+                let on = self.settings.media_kinds.iter().any(|k| k == key);
+                let left = room.left() + i as f32 * (half + space::BREAK);
+                let cell = egui::Rect::from_min_size(
+                    egui::pos2(left, room.top()),
+                    egui::vec2(half, room.height()),
+                );
+                if switch_in(&mut inside, cell, key, label, on, media_on, &p) {
+                    toggled = Some(*key);
                 }
-            });
+            }
         }
         if let Some(key) = toggled {
             self.toggle_setting(move |s| {
@@ -390,17 +369,6 @@ impl Shell {
         ) {
             self.commit_settings();
         }
-        if switch(
-            ui,
-            "link_previews",
-            "Link-preview images",
-            self.settings.link_previews,
-            media_on,
-            "Desktop does not save these. On, every later photo's number shifts by one.",
-            &p,
-        ) {
-            self.toggle_setting(|s| s.link_previews = !s.link_previews);
-        }
     }
 
     /// What the analyser writes, and when. The three run options were the
@@ -408,27 +376,13 @@ impl Shell {
     fn reports_section(&mut self, ui: &mut Ui) {
         let p = self.palette;
         section(ui, "Analysis", &p);
-        let rows: [(&str, &str, &str, bool, Flip); 4] = [
+        let rows: [(&str, &str, &str, bool, Flip); 2] = [
             (
                 "report_after_export",
                 "Report after each export",
                 "Writes each chat's report beside it while the next chat downloads.",
                 self.settings.report_after_export,
                 |s| s.report_after_export = !s.report_after_export,
-            ),
-            (
-                "report_digest",
-                "Write the digest",
-                "digest.jsonl and EVENTS.md beside the report, for a model to read.",
-                self.settings.report_digest,
-                |s| s.report_digest = !s.report_digest,
-            ),
-            (
-                "report_fonts",
-                "Embed fonts",
-                "Looks right on any machine. Off, each report is about 300 KB smaller.",
-                self.settings.report_fonts,
-                |s| s.report_fonts = !s.report_fonts,
             ),
             (
                 "report_handles",
@@ -452,21 +406,9 @@ impl Shell {
         let p = self.palette;
         section(ui, "Summaries", &p);
         let mut commit = false;
-        let folder = self.settings.summary_models_dir();
-        self.summaries.look_for_models(&folder, ui.ctx());
-        // Only a look at *this* folder answers for it; until one arrives the
-        // boxes say so rather than "none in the folder".
-        let found = self.summaries.found.as_ref().filter(|f| f.folder == folder);
+        let (folder, found) = self.models_seen(ui.ctx());
         let looking = found.is_none();
-        let (models, found_server) = found
-            .map(|f| (f.models.clone(), f.server.clone()))
-            .unwrap_or_default();
-        let in_folder = |path: &std::path::Path| {
-            path.strip_prefix(&folder)
-                .unwrap_or(path)
-                .display()
-                .to_string()
-        };
+        let models = found.map(|(models, _)| models).unwrap_or_default();
 
         let (typed, models_button) = path_option(
             ui,
@@ -497,26 +439,28 @@ impl Shell {
             )
         };
         let mut picked: Option<String> = None;
-        option(
+        line(
             ui,
             "summary_model",
-            Some(about_model.as_str()),
+            "Model",
+            Some(&about_model),
+            true,
             &p,
-            |ui, width| {
+            |ui| {
                 let shown = chosen
                     .as_deref()
-                    .map(&in_folder)
+                    .map(|m| in_folder(m, &folder))
                     .unwrap_or_else(|| "None".into());
-                let hit = option_box(ui, width, &format!("Model: {shown}"), true, &p);
-                egui::Popup::menu(&hit)
-                    .id(egui::Id::new("summary-model"))
-                    .width(width)
-                    .show(|ui| {
+                egui::ComboBox::from_id_salt("summary-model")
+                    .selected_text(text(shown, &p))
+                    .width(MODEL_W)
+                    .truncate()
+                    .show_ui(ui, |ui| {
                         if models.is_empty() {
                             ui.label(meta("None in the folder", &p));
                         }
                         for m in &models {
-                            let name = in_folder(m);
+                            let name = in_folder(m, &folder);
                             if ui
                                 .selectable_label(chosen.as_ref() == Some(m), &name)
                                 .clicked()
@@ -527,74 +471,18 @@ impl Shell {
                     });
             },
         );
-
-        let about_server = if !self.settings.summary_server.is_empty() {
-            "The program that runs the model. Chosen here, so the models folder's is not used."
-                .to_string()
-        } else if let Some(exe) = &found_server {
-            format!(
-                "The program that runs the model. Blank uses {}, in the models folder.",
-                in_folder(exe)
-            )
-        } else if looking {
-            "The program that runs the model. Looking in the models folder…".to_string()
-        } else {
-            "The program that runs the model. None in the models folder: see How to add a \
-             model, below, or choose one."
-                .to_string()
-        };
-        let (typed, server_button) = path_option(
-            ui,
-            "summary_server",
-            "Model server",
-            Help::Pop(&about_server),
-            &mut self.form.summary_server,
-            "Blank: llama-server.exe in the models folder",
-            &["Browse"],
-            &p,
-        );
-        commit |= typed;
-        commit |= self.number(
-            ui,
-            "summary_port",
-            "Port",
-            "On 127.0.0.1, this machine only. A Gemma already serving there is used as it is.",
-            true,
-            |f| &mut f.summary_port,
-        );
-        let (typed, _) = path_option(
-            ui,
-            "summary_options",
-            "Server options",
-            Help::Fold(SERVER_OPTIONS, &SERVER_FLAGS),
-            &mut self.form.summary_options,
-            tga_run::tga_sum::server::DEFAULT_OPTIONS,
-            &[],
-            &p,
-        );
-        commit |= typed;
-        commit |= self.number(
-            ui,
-            "summary_idle",
-            "Unload after (minutes)",
-            "How long after you leave Summaries a server started here is stopped, to free \
-             the graphics card.",
-            true,
-            |f| &mut f.summary_idle,
-        );
         let lang = {
             use tga_run::tga_sum::Lang;
             let at = Lang::ALL
                 .iter()
                 .position(|l| *l == self.summaries.lang)
                 .unwrap_or(0);
-            cycle(
+            choice(
                 ui,
                 "summary_lang",
                 "Language",
                 &["Serbian", "English", "As the chat"],
                 at,
-                true,
                 "What summaries and catch-ups are written in. Serbian is Latin, ekavian.",
                 &p,
             )
@@ -651,7 +539,92 @@ impl Shell {
             }
             None => {}
         }
-        if server_button.is_some() {
+    }
+
+    /// The models folder, and the models and the server found in it — `None`
+    /// until a look at *this* folder has answered, so the lines say they are
+    /// looking rather than "none in the folder".
+    #[allow(clippy::type_complexity)]
+    fn models_seen(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> (PathBuf, Option<(Vec<PathBuf>, Option<PathBuf>)>) {
+        let folder = self.settings.summary_models_dir();
+        self.summaries.look_for_models(&folder, ctx);
+        let found = self
+            .summaries
+            .found
+            .as_ref()
+            .filter(|f| f.folder == folder)
+            .map(|f| (f.models.clone(), f.server.clone()));
+        (folder, found)
+    }
+
+    /// The program that runs the model, and how. Under Advanced: the models
+    /// folder's own server and these defaults are what nearly everybody wants.
+    fn model_server(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let (folder, found) = self.models_seen(ui.ctx());
+        let looking = found.is_none();
+        let about_server = if !self.settings.summary_server.is_empty() {
+            "The program that runs the model. Chosen here, so the models folder's is not used."
+                .to_string()
+        } else if let Some((_, Some(exe))) = &found {
+            format!(
+                "The program that runs the model. Blank uses {}, in the models folder.",
+                in_folder(exe, &folder)
+            )
+        } else if looking {
+            "The program that runs the model. Looking in the models folder…".to_string()
+        } else {
+            "The program that runs the model. None in the models folder: see How to add a \
+             model, under Summaries, or choose one."
+                .to_string()
+        };
+        let mut commit = false;
+        let (typed, browse) = path_option(
+            ui,
+            "summary_server",
+            "Model server",
+            Help::Pop(&about_server),
+            &mut self.form.summary_server,
+            "Blank: llama-server.exe in the models folder",
+            &["Browse"],
+            &p,
+        );
+        commit |= typed;
+        commit |= self.number(
+            ui,
+            "summary_port",
+            "Port",
+            "On 127.0.0.1, this machine only. A Gemma already serving there is used as it is.",
+            true,
+            |f| &mut f.summary_port,
+        );
+        commit |= self.number(
+            ui,
+            "summary_idle",
+            "Unload after (minutes)",
+            "How long after you leave Summaries a server started here is stopped, to free \
+             the graphics card.",
+            true,
+            |f| &mut f.summary_idle,
+        );
+        let (typed, _) = path_option(
+            ui,
+            "summary_options",
+            "Server options",
+            Help::Fold(SERVER_OPTIONS, &SERVER_FLAGS),
+            &mut self.form.summary_options,
+            tga_run::tga_sum::server::DEFAULT_OPTIONS,
+            &[],
+            &p,
+        );
+        commit |= typed;
+        if commit {
+            self.commit_settings();
+        }
+        if browse.is_some() {
             self.browse_for_server();
         }
     }
@@ -728,13 +701,12 @@ impl Shell {
         // The stored name decides which value is shown, so an edited settings
         // file naming neither shows Dark — which is what `Palette::named` will
         // actually have produced.
-        if let Some(i) = cycle(
+        if let Some(i) = choice(
             ui,
             "theme",
             "Theme",
             &["Light", "Dark", "System"],
             theme_index(&self.settings.theme),
-            true,
             "System follows Windows' own light or dark mode.",
             &p,
         ) {
@@ -743,22 +715,25 @@ impl Shell {
         // Egui's own zoom, which `track_window` copies into the settings each
         // frame — so setting it here is all a change takes.
         let zoom = ui.ctx().zoom_factor();
-        let step = option(
+        let step = line(
             ui,
             "zoom",
+            "Zoom",
             Some(
-                "Click to zoom in, right-click to zoom out. Ctrl+plus, Ctrl+minus and Ctrl+0 \
-                 do the same from anywhere. Kept between launches.",
+                "Ctrl+plus, Ctrl+minus and Ctrl+0 do the same from anywhere. Kept between \
+                 launches.",
             ),
+            true,
             &p,
-            |ui, width| {
-                let hit = option_box(ui, width, &format!("Zoom: {:.0}%", zoom * 100.0), true, &p);
-                if hit.clicked() {
-                    Some(ZOOM_STEP)
-                } else if hit.secondary_clicked() {
-                    Some(-ZOOM_STEP)
-                } else {
-                    None
+            |ui| {
+                // Right to left, so + is drawn first.
+                let more = button(ui, "+", true, false, &p).clicked();
+                ui.label(text(format!("{:.0}%", zoom * 100.0), &p));
+                let less = button(ui, "-", true, false, &p).clicked();
+                match (less, more) {
+                    (true, _) => Some(-ZOOM_STEP),
+                    (_, true) => Some(ZOOM_STEP),
+                    _ => None,
                 }
             },
         );
@@ -780,82 +755,191 @@ impl Shell {
         }
     }
 
-    /// The dial and the folder checks: rarely touched, and each one a reason
-    /// to read its `?` first.
+    /// What is rarely touched, folded away until its heading is pressed.
     fn advanced_section(&mut self, ui: &mut Ui) {
         let p = self.palette;
-        section(ui, "Advanced", &p);
-        if self.number(
+        ui.add_space(space::BREAK);
+        let (rect, hit) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), LINE_H), Sense::click());
+        if hit.hovered() {
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::ZERO, p.surface);
+        }
+        tgx_ui::components::inside(ui, rect, space::TIGHT, |ui| {
+            disclosure(ui, !self.advanced_open, &p);
+            ui.label(eyebrow("Advanced", &p));
+        });
+        if hit
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.advanced_open = !self.advanced_open;
+        }
+        if self.advanced_open {
+            self.advanced_exports(ui);
+            group(ui, "Reports", &p);
+            self.advanced_reports(ui);
+            group(ui, "The model server summaries use", &p);
+            self.model_server(ui);
+            group(ui, "Folders and log", &p);
+            self.upkeep(ui);
+        }
+
+        ui.add_space(space::STEP);
+        ui.add(
+            egui::Label::new(meta(
+                "Ctrl+1–5 views · Ctrl+F filter · Ctrl+A tick all shown · Ctrl+E export · \
+                 F5 reload · Esc clear filter",
+                &p,
+            ))
+            .wrap(),
+        );
+        ui.label(meta(
+            format!("TelegramTools {}", env!("CARGO_PKG_VERSION")),
+            &p,
+        ));
+    }
+
+    /// The technical half of What an export contains and Media.
+    fn advanced_exports(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let mut commit = false;
+        if self.settings.export_db {
+            commit |= self.number(
+                ui,
+                "reread_window",
+                "Messages to re-read",
+                "How far back each sync looks again. 0 is new messages only.",
+                true,
+                |f| &mut f.reread_window,
+            );
+        } else {
+            commit |= self.number(
+                ui,
+                "page_size",
+                "Messages per page",
+                "Desktop's default is 1,000. Held between 50 and 20,000.",
+                true,
+                |f| &mut f.page_size,
+            );
+        }
+        commit |= self.number(
+            ui,
+            "member_limit",
+            "Member list cap",
+            "Stop the member list after this many. 0 is no cap.",
+            self.settings.member_roster,
+            |f| &mut f.member_limit,
+        );
+        commit |= self.number(
             ui,
             "downloads",
             "Parallel downloads",
             "4 to 6 is the balance. Higher, Telegram rate-limits instead.",
             true,
             |f| &mut f.downloads,
-        ) {
+        );
+        if commit {
             self.commit_settings();
         }
+        if switch(
+            ui,
+            "link_previews",
+            "Link-preview images",
+            self.settings.link_previews,
+            self.settings.download_media,
+            "Desktop does not save these. On, every later photo's number shifts by one.",
+            &p,
+        ) {
+            self.toggle_setting(|s| s.link_previews = !s.link_previews);
+        }
+    }
+
+    fn advanced_reports(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let rows: [(&str, &str, &str, bool, Flip); 2] = [
+            (
+                "report_digest",
+                "Write the digest",
+                "digest.jsonl and EVENTS.md beside the report, for a model to read.",
+                self.settings.report_digest,
+                |s| s.report_digest = !s.report_digest,
+            ),
+            (
+                "report_fonts",
+                "Embed fonts",
+                "Looks right on any machine. Off, each report is about 300 KB smaller.",
+                self.settings.report_fonts,
+                |s| s.report_fonts = !s.report_fonts,
+            ),
+        ];
+        for (key, label, why, on, flip) in rows {
+            if switch(ui, key, label, on, true, why, &p) {
+                self.toggle_setting(flip);
+            }
+        }
+    }
+
+    /// The folder checks, the log and Reset: each one a reason to read its `?`
+    /// first.
+    fn upkeep(&mut self, ui: &mut Ui) {
+        let p = self.palette;
         // Read-only: what is found goes to the log. The fixes are the CLI's
         // (`doctor --fix`), because each moves or deletes files and a button
         // that does that one click after reporting is a button pressed twice
         // by accident.
-        let (checking, deduping) = (self.checking, self.deduping);
-        let check = action_option(
+        let check = press(
             ui,
             "check_folder",
             "Check the export folder",
-            !checking,
+            &["Check"],
+            !self.checking,
             "Lists leftovers and duplicate databases in the log. Changes nothing.",
             &p,
         );
-        if check {
+        if check.is_some() {
             self.check_folder();
         }
-        let dupes = action_option(
+        let dupes = press(
             ui,
             "find_dupes",
-            "Find duplicate media",
-            !deduping,
+            "Duplicate media",
+            &["Find"],
+            !self.deduping,
             "Lists files stored more than once, largest first, in the log. Deletes nothing.",
             &p,
         );
-        if dupes {
+        if dupes.is_some() {
             self.find_dupes();
         }
 
         // **Where to look when something goes wrong**, and the way to hand it
         // to someone else without handing them the account.
-        let (data, log) = option(
+        match press(
             ui,
             "log_and_data",
-            Some(
-                "The data folder holds the sign-in, the settings and tgx.log. The log is \
-                 every run's account of itself, and never holds message text.",
-            ),
+            "Data folder and log",
+            &["Open folder", "Open log"],
+            true,
+            "The data folder holds the sign-in, the settings and tgx.log. The log is \
+             every run's account of itself, and never holds message text.",
             &p,
-            |ui, width| {
-                let half = (width - ui.spacing().item_spacing.x) / 2.0;
-                let data = option_box(ui, half, "Open data folder", true, &p).clicked();
-                let log = option_box(ui, half, "Open log", true, &p).clicked();
-                (data, log)
-            },
-        );
-        let copy = action_option(
+        ) {
+            Some(0) => self.open_or_warn(&tgx_tg::config::data_dir()),
+            Some(_) => self.open_or_warn(&tgx_tg::logging::log_file()),
+            None => {}
+        }
+        let copy = press(
             ui,
             "copy_diagnostics",
-            "Copy diagnostics",
+            "Diagnostics for a bug report",
+            &["Copy diagnostics"],
             true,
-            "For a bug report: version, Windows, and settings without credentials. Paths \
-             can include your Windows user name — look it over before posting it.",
+            "Version, Windows, and settings without credentials. Paths can include your \
+             Windows user name — look it over before posting it.",
             &p,
         );
-        if log {
-            self.open_or_warn(&tgx_tg::logging::log_file());
-        }
-        if data {
-            self.open_or_warn(&tgx_tg::config::data_dir());
-        }
-        if copy {
+        if copy.is_some() {
             ui.ctx()
                 .copy_text(crate::diagnostics::report(&self.settings));
             self.status = "Diagnostics copied — no credentials in them".into();
@@ -866,34 +950,18 @@ impl Shell {
         } else {
             "Reset settings"
         };
-        let reset = action_option(
+        let reset = press(
             ui,
             "reset",
-            label,
+            "Everything back to its default",
+            &[label],
             !self.exporting,
-            "Everything here back to its default, on a second press. Keeps the sign-in, \
-             the export folder and the models folder.",
+            "On a second press. Keeps the sign-in, the export folder and the models folder.",
             &p,
         );
-        if reset {
+        if reset.is_some() {
             self.reset_settings();
         }
-
-        ui.add_space(space::STEP);
-        ui.vertical_centered(|ui| {
-            ui.add(
-                egui::Label::new(meta(
-                    "Ctrl+1–5 views · Ctrl+F filter · Ctrl+A tick all shown · Ctrl+E export · \
-                     F5 reload · Esc clear filter",
-                    &p,
-                ))
-                .wrap(),
-            );
-            ui.label(meta(
-                format!("TelegramTools {}", env!("CARGO_PKG_VERSION")),
-                &p,
-            ));
-        });
     }
 
     fn open_or_warn(&mut self, path: &std::path::Path) {
@@ -977,11 +1045,11 @@ impl Shell {
             self.commit_settings();
         }
         if let Err(e) = self.settings.date_range() {
-            ui.vertical_centered(|ui| ui.label(text(e, &p)));
+            note(ui, &e, &p);
         }
     }
 
-    /// A number: its name in the box, a narrow field on the right. Returns
+    /// A number: its name, and a narrow field on the right. Returns
     /// whether the field just lost focus, which is when the value is a
     /// decision.
     fn number(
@@ -996,7 +1064,7 @@ impl Shell {
         self.entry(ui, key, label, why, enabled, NUMBER_W, "", which)
     }
 
-    /// A short value typed into the box: [`Shell::number`], and the dates.
+    /// A short value typed in: [`Shell::number`], and the dates.
     #[allow(clippy::too_many_arguments)]
     fn entry(
         &mut self,
@@ -1011,14 +1079,12 @@ impl Shell {
     ) -> bool {
         let p = self.palette;
         let form = &mut self.form;
-        option(ui, key, Some(why), &p, |ui, room| {
-            field_box(ui, room, label, enabled, &p, |ui| {
-                ui.add_enabled(
-                    enabled,
-                    field(which(form), &p).hint_text(hint).desired_width(width),
-                )
-                .lost_focus()
-            })
+        line(ui, key, label, Some(why), enabled, &p, |ui| {
+            ui.add_enabled(
+                enabled,
+                field(which(form), &p).hint_text(hint).desired_width(width),
+            )
+            .lost_focus()
         })
     }
 
@@ -1051,15 +1117,15 @@ impl Shell {
 /// What a switch does to the settings when pressed.
 type Flip = fn(&mut tgx_tg::config::Settings);
 
-/// How wide the column is at most. Wide enough for the longest `Name: Value`
-/// and a path, narrow enough that the eye runs straight down it.
-const COLUMN_W: f32 = 560.0;
-/// How tall every box is, the `?` included — it is square.
-const OPTION_H: f32 = 34.0;
-/// The gap between two boxes, across and down.
-const OPTION_GAP: f32 = 6.0;
-/// How wide a button beside a path field is.
-const BUTTON_W: f32 = 86.0;
+/// How wide the column is at most. Wide enough for a path and for Format's
+/// one line, narrow enough that the eye gets from a name to its value.
+const COLUMN_W: f32 = 640.0;
+/// How tall every line is.
+const LINE_H: f32 = 38.0;
+/// The `?`'s own column, at the right of every line.
+const HELP_COL: f32 = 30.0;
+/// The model menu: a model's file name.
+const MODEL_W: f32 = 320.0;
 /// How wide a `?`'s explanation is.
 const HELP_W: f32 = 340.0;
 /// How wide a number field is. Every value in this panel is at most five
@@ -1194,136 +1260,137 @@ const SERVER_FLAGS: [(&str, &[(&str, &str)]); 2] = [
     ),
 ];
 
-/// How far a `?` hangs past the column's right edge: its gap and its square.
-const HANG: f32 = OPTION_GAP + OPTION_H;
-
 /// The column, centred in the panel, at most [`COLUMN_W`] wide.
-///
-/// **The boxes are what is centred; the `?`s hang outside.** The column was
-/// the boxes and the `?`s together, so the boxes sat half a square left of
-/// the middle and the page never looked centred. Now the column is the boxes
-/// alone, and the room either side keeps space for the `?`s, so the
-/// headings and the centred lines are centred on the boxes too.
 fn column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let room = ui.available_width();
-    let width = COLUMN_W
-        .min(room - 2.0 * (GUTTER + HANG))
-        .max(OPTION_H * 6.0);
+    let width = COLUMN_W.min(room - 2.0 * GUTTER);
     let left = ((room - width) / 2.0).max(0.0);
     ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
         ui.add_space(left);
         ui.vertical(|ui| {
             ui.set_width(width);
-            ui.spacing_mut().item_spacing = egui::vec2(OPTION_GAP, OPTION_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(space::TIGHT, 0.0);
             add(ui);
         });
     });
 }
 
-/// A section heading, centred over its boxes. **Space above it, and no line
-/// under it**: a gap four times the one between two boxes is not ambiguous
-/// about where a group starts.
+/// A section heading over its lines. Each line draws the rule above itself.
 fn section(ui: &mut Ui, heading: &str, p: &Palette) {
     ui.add_space(space::BREAK);
-    ui.vertical_centered(|ui| ui.label(eyebrow(heading, p)));
-    ui.add_space(space::TIGHT);
+    heading_line(ui, heading, p);
 }
 
-/// One line of the column: `control` gets the column's whole width and
-/// returns what was pressed; the `?` goes just past the column's right edge,
-/// outside it (see [`column`]). `why: None` has no `?`.
-fn option<R>(
+/// A group inside Advanced: closer to the one before it than a section is.
+fn group(ui: &mut Ui, heading: &str, p: &Palette) {
+    ui.add_space(space::STEP);
+    heading_line(ui, heading, p);
+}
+
+fn heading_line(ui: &mut Ui, heading: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.add_space(space::TIGHT);
+        ui.label(eyebrow(heading, p));
+    });
+}
+
+/// A sentence belonging to the line above it, read without pressing anything.
+fn note(ui: &mut Ui, s: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.add_space(space::TIGHT);
+        ui.add(egui::Label::new(meta(s, p)).wrap());
+    });
+}
+
+/// One line of the column with its rule above it: where it is, and a `Ui`
+/// over it to put things in.
+fn strip(ui: &mut Ui, p: &Palette) -> (egui::Rect, Ui) {
+    rule(ui, p);
+    let size = egui::vec2(ui.available_width(), LINE_H);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let inside = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    (rect, inside)
+}
+
+/// The part of a line that is the setting's: all of it but the `?`'s column.
+fn value_side(rect: egui::Rect) -> egui::Rect {
+    rect.with_max_x(rect.right() - HELP_COL)
+}
+
+/// A name at the left of `rect`, muted when the setting does nothing now.
+fn name(ui: &Ui, rect: egui::Rect, label: &str, enabled: bool, p: &Palette) {
+    ui.painter().text(
+        egui::pos2(rect.left() + space::TIGHT, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        tgx_ui::fonts::sans(window::READING),
+        if enabled { p.fg } else { p.muted },
+    );
+}
+
+/// What is at the right of `rect`, added from the right edge leftwards.
+fn value<R>(ui: &mut Ui, rect: egui::Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut at = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    at.spacing_mut().item_spacing.x = space::TIGHT;
+    add(&mut at)
+}
+
+/// One setting: its name at the left, `control` at the right, its `?` after.
+fn line<R>(
     ui: &mut Ui,
     key: &str,
+    label: &str,
     why: Option<&str>,
+    enabled: bool,
     p: &Palette,
-    control: impl FnOnce(&mut Ui, f32) -> R,
+    control: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    explained(ui, key, why.map(Help::Pop), p, control)
+    let (rect, mut inside) = strip(ui, p);
+    name(&inside, rect, label, enabled, p);
+    if let Some(why) = why {
+        help_mark(&mut inside, rect, key, why, p);
+    }
+    value(&mut inside, value_side(rect), control)
 }
 
 /// What a `?` opens.
 #[derive(Clone, Copy)]
 enum Help<'a> {
-    /// A sentence or two, in a popup over the boxes below.
+    /// A sentence or two, in a popup over the lines below.
     Pop(&'a str),
-    /// A reference, unfolded under the line and pushing the boxes below it
+    /// A reference, unfolded under the line and pushing what is below it
     /// down: too long for a popup, and read while typing into the field it
     /// is about, which a popup closes on. A sentence, then groups of
     /// `(flag, what it does)` under their headings.
     Fold(&'a str, &'a [(&'a str, &'a [(&'a str, &'a str)])]),
 }
 
-/// [`option`], with either kind of [`Help`].
-fn explained<R>(
-    ui: &mut Ui,
-    key: &str,
-    help: Option<Help>,
-    p: &Palette,
-    control: impl FnOnce(&mut Ui, f32) -> R,
-) -> R {
-    let (out, open) = ui
-        .horizontal(|ui| {
-            let width = ui.available_width();
-            let origin = ui.cursor().min;
-            let out = control(ui, width);
-            let mut open = false;
-            if let Some(help) = help {
-                // A child placed by hand, not a widget in the line: the line
-                // is the column's width, and the `?` is not in it.
-                let square = egui::Rect::from_min_size(
-                    egui::pos2(origin.x + width + OPTION_GAP, origin.y),
-                    egui::Vec2::splat(OPTION_H),
-                );
-                let mut beside = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(square)
-                        .layout(Layout::left_to_right(Align::Min)),
-                );
-                match help {
-                    Help::Pop(why) => help_button(&mut beside, key, why, p),
-                    Help::Fold(..) => open = fold_button(&mut beside, key, p),
-                }
-            }
-            (out, open)
-        })
-        .inner;
-    if let (true, Some(Help::Fold(why, groups))) = (open, help) {
-        fold(ui, why, groups, p);
-    }
-    out
-}
-
-/// A setting with a fixed set of values, as `Name: Value`. A click moves to
-/// the next value and a right-click to the one before; returns the new index
-/// only when it changed, so a stray click writes no `settings.json`.
-#[allow(clippy::too_many_arguments)]
-fn cycle(
+/// A setting with a fixed set of values, all of them shown and the chosen one
+/// filled. Returns the new index only when it changed, so a stray click
+/// writes no `settings.json`.
+fn choice(
     ui: &mut Ui,
     key: &str,
     label: &str,
     values: &[&str],
     at: usize,
-    enabled: bool,
     why: &str,
     p: &Palette,
 ) -> Option<usize> {
-    let n = values.len();
-    let at = at.min(n - 1);
-    option(ui, key, Some(why), p, |ui, width| {
-        let hit = option_box(ui, width, &format!("{label}: {}", values[at]), enabled, p);
-        if hit.clicked() {
-            Some((at + 1) % n)
-        } else if hit.secondary_clicked() {
-            Some((at + n - 1) % n)
-        } else {
-            None
-        }
+    // `value` runs from the right, so the last option goes in first.
+    let last = values.len() - 1;
+    let values: Vec<&str> = values.iter().rev().copied().collect();
+    line(ui, key, label, Some(why), true, p, |ui| {
+        segmented(ui, &values, last - at.min(last), p)
     })
-    .filter(|i| *i != at)
+    .map(|i| last - i)
 }
 
-/// An on/off setting: [`cycle`] over Off and On. Returns whether it was
+/// An on/off setting; the whole line is the switch. Returns whether it was
 /// pressed.
 fn switch(
     ui: &mut Ui,
@@ -1334,35 +1401,77 @@ fn switch(
     why: &str,
     p: &Palette,
 ) -> bool {
-    cycle(
-        ui,
-        key,
-        label,
-        &["Off", "On"],
-        usize::from(on),
-        enabled,
-        why,
-        p,
-    )
-    .is_some()
+    let (rect, mut inside) = strip(ui, p);
+    let hit = switch_in(&mut inside, value_side(rect), key, label, on, enabled, p);
+    help_mark(&mut inside, rect, key, why, p);
+    hit
 }
 
-/// A box that does something rather than holding a value.
-fn action_option(
+/// A switch filling `rect`. **On is a ticked box and a word in ink, Off an
+/// empty box and a muted word**: a shape and a word, so neither is told from
+/// the other by brightness alone.
+fn switch_in(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    key: &str,
+    label: &str,
+    on: bool,
+    enabled: bool,
+    p: &Palette,
+) -> bool {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let hit = ui.interact(rect, egui::Id::new(("settings-switch", key)), sense);
+    if enabled && hit.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::ZERO, p.surface);
+    }
+    name(ui, rect, label, enabled, p);
+    let ticked = value(ui, rect, |ui| {
+        let ticked = tick_box(ui, on, enabled, p).clicked();
+        ui.label(if on && enabled {
+            text("On", p)
+        } else {
+            text(on_off(on), p).color(p.muted)
+        });
+        ticked
+    });
+    if enabled {
+        hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            || ticked
+    } else {
+        false
+    }
+}
+
+/// A line that does something rather than holding a value: what it is about,
+/// and its buttons. Returns which was pressed.
+fn press(
     ui: &mut Ui,
     key: &str,
     label: &str,
+    buttons: &[&str],
     enabled: bool,
     why: &str,
     p: &Palette,
-) -> bool {
-    option(ui, key, Some(why), p, |ui, width| {
-        option_box(ui, width, label, enabled, p).clicked()
+) -> Option<usize> {
+    line(ui, key, label, Some(why), true, p, |ui| {
+        let mut pressed = None;
+        for (i, b) in buttons.iter().enumerate().rev() {
+            if button(ui, b, enabled, false, p).clicked() {
+                pressed = Some(i);
+            }
+        }
+        pressed
     })
 }
 
-/// A path: its name over the line, then the field, its buttons and the `?`.
-/// Returns whether the field just lost focus, and which button was pressed.
+/// A path: its name over the line, then the field and its buttons. Returns
+/// whether the field just lost focus, and which button was pressed.
 #[allow(clippy::too_many_arguments)]
 fn path_option(
     ui: &mut Ui,
@@ -1374,112 +1483,80 @@ fn path_option(
     buttons: &[&str],
     p: &Palette,
 ) -> (bool, Option<usize>) {
-    ui.label(meta(label, p));
-    explained(ui, key, Some(help), p, |ui, width| {
-        let gap = ui.spacing().item_spacing.x;
-        let room = (width - buttons.len() as f32 * (BUTTON_W + gap)).max(NUMBER_W);
-        let entry = ui.add_sized(egui::vec2(room, OPTION_H), field(buffer, p).hint_text(hint));
+    let (rect, mut inside) = strip(ui, p);
+    name(&inside, rect, label, true, p);
+    let open = match help {
+        Help::Pop(why) => {
+            help_mark(&mut inside, rect, key, why, p);
+            false
+        }
+        Help::Fold(..) => fold_mark(&mut inside, rect, key, p),
+    };
+    let size = egui::vec2(ui.available_width(), LINE_H);
+    let (under, _) = ui.allocate_exact_size(size, Sense::hover());
+    let under = under
+        .shrink2(egui::vec2(space::TIGHT, 0.0))
+        .translate(egui::vec2(0.0, -space::TIGHT / 2.0));
+    let out = value(ui, under, |ui| {
+        let mut pressed = None;
+        for (i, b) in buttons.iter().enumerate().rev() {
+            if button(ui, b, true, false, p).clicked() {
+                pressed = Some(i);
+            }
+        }
+        let entry = ui.add(
+            field(buffer, p)
+                .hint_text(hint)
+                .desired_width(ui.available_width() - 16.0),
+        );
         let commit = entry.lost_focus();
         if !buffer.is_empty() {
             entry.on_hover_text(buffer.as_str());
         }
-        let mut pressed = None;
-        for (i, b) in buttons.iter().enumerate() {
-            if option_box(ui, BUTTON_W, b, true, p).clicked() {
-                pressed = Some(i);
-            }
-        }
         (commit, pressed)
-    })
-}
-
-/// The box every setting is: `width` wide, [`OPTION_H`] tall, its words in
-/// the middle. **Painted, not an `egui::Button`**, because a button places
-/// its text by the enclosing layout's alignment, and a box whose words sit
-/// at its left edge in one place and its middle in another is two designs.
-///
-/// Hover brings the border up to the ink colour — the box is the control, so
-/// it says so under the pointer. Disabled keeps the fill, loses the border's
-/// brightness and greys the words: still plainly a setting, plainly not
-/// available.
-fn option_box(ui: &mut Ui, width: f32, label: &str, enabled: bool, p: &Palette) -> Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, OPTION_H), sense);
-    paint_box(ui, rect, enabled && response.hovered(), enabled, p);
-    ui.painter_at(rect.shrink(1.0)).text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        tgx_ui::fonts::sans(window::READING),
-        if enabled { p.fg } else { p.muted },
-    );
-    if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
-    }
-}
-
-/// The same box with its name on the left and a field on the right, for a
-/// value that is typed rather than chosen.
-fn field_box<R>(
-    ui: &mut Ui,
-    width: f32,
-    label: &str,
-    enabled: bool,
-    p: &Palette,
-    add: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, OPTION_H), Sense::hover());
-    paint_box(ui, rect, false, enabled, p);
-    let mut inner = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(egui::vec2(space::TIGHT, 0.0)))
-            .layout(Layout::right_to_left(Align::Center)),
-    );
-    let out = add(&mut inner);
-    inner.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        ui.label(if enabled {
-            text(label, p)
-        } else {
-            meta(label, p)
-        })
     });
+    if let (true, Help::Fold(why, groups)) = (open, help) {
+        fold(ui, why, groups, p);
+        ui.add_space(space::TIGHT);
+    }
     out
 }
 
-fn paint_box(ui: &Ui, rect: egui::Rect, hovered: bool, enabled: bool, p: &Palette) {
-    let edge = match (enabled, hovered) {
-        (true, true) => p.fg,
-        (true, false) => p.hairline,
-        (false, _) => p.rule,
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::ZERO, p.surface);
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::ZERO,
-        Stroke::new(1.0_f32, edge),
-        egui::StrokeKind::Inside,
-    );
+/// A model or a server as the lines name it: by its place in the folder.
+fn in_folder(path: &Path, folder: &Path) -> String {
+    path.strip_prefix(folder)
+        .unwrap_or(path)
+        .display()
+        .to_string()
 }
 
-/// The square `?` beside a box, and the explanation it opens.
+/// A `?` at the right end of `rect`, quiet until the pointer is on it. `lit`
+/// keeps it in ink, as one whose explanation is unfolded.
+fn mark(ui: &mut Ui, rect: egui::Rect, key: &str, lit: bool, p: &Palette) -> Response {
+    let at = rect.with_min_x(rect.right() - HELP_COL);
+    let hit = ui.interact(at, egui::Id::new(("settings-mark", key)), Sense::click());
+    ui.painter().text(
+        at.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        tgx_ui::fonts::sans(window::READING),
+        if lit || hit.hovered() { p.fg } else { p.muted },
+    );
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The `?` of a line, and the explanation it opens.
 ///
 /// **A click, not a hover**: a hover is not discoverable, and on a touchpad it
 /// means holding still. Opened below and to the left, since the `?` is at the
-/// column's right edge and the explanation is about the box beside it.
+/// column's right edge and the explanation is about the line beside it.
 ///
 /// `key` is the setting's own name and **is** the popup's identity. It must
-/// not be left to the auto-id: the panel shows a different set of boxes in
+/// not be left to the auto-id: the panel shows a different set of lines in
 /// each format, so an id derived from position would hand an explanation to a
 /// different setting the moment the format changed.
-fn help_button(ui: &mut Ui, key: &str, why: &str, p: &Palette) {
-    let hit = option_box(ui, OPTION_H, "?", true, p);
+fn help_mark(ui: &mut Ui, rect: egui::Rect, key: &str, why: &str, p: &Palette) {
+    let hit = mark(ui, rect, key, false, p);
     let _ = egui::Popup::from_toggle_button_response(&hit)
         .id(egui::Id::new(("settings-help", key)))
         .align(egui::RectAlign::BOTTOM_END)
@@ -1500,27 +1577,17 @@ fn help_button(ui: &mut Ui, key: &str, why: &str, p: &Palette) {
         });
 }
 
-/// The square `?` of a [`Help::Fold`]: a click opens the explanation under
-/// the line and another closes it. Returns whether it is open. Open, its
-/// border stays at the ink colour, as under the pointer.
+/// The `?` of a [`Help::Fold`]: a click opens the explanation under the line
+/// and another closes it. Returns whether it is open.
 ///
 /// Kept in egui's memory under `key`, like the popup, so it stays open while
 /// the field beside it is typed into, and for the rest of the session.
-fn fold_button(ui: &mut Ui, key: &str, p: &Palette) -> bool {
+fn fold_mark(ui: &mut Ui, rect: egui::Rect, key: &str, p: &Palette) -> bool {
     let id = egui::Id::new(("settings-fold", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let hit = option_box(ui, OPTION_H, "?", true, p);
-    if hit.clicked() {
+    if mark(ui, rect, key, open, p).clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
-    }
-    if open {
-        ui.painter().rect_stroke(
-            hit.rect,
-            egui::CornerRadius::ZERO,
-            Stroke::new(1.0_f32, p.fg),
-            egui::StrokeKind::Inside,
-        );
     }
     open
 }
