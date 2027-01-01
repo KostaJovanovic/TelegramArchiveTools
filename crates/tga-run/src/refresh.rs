@@ -603,6 +603,7 @@ mod tests {
         assert_eq!(library(&base).len(), 2, "the combined report is not a row");
 
         // The same chat again, in an older folder: counted once, and named.
+        // Older than any checkout: a copied file keeps the date of the sample.
         let copy = base.join("A again").join("result.json");
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         std::fs::copy(&synthetic, &copy).unwrap();
@@ -610,7 +611,7 @@ mod tests {
             .write(true)
             .open(&copy)
             .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(86_400))
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
             .unwrap();
         let rows = library(&base);
         assert_eq!(rows.len(), 3);
