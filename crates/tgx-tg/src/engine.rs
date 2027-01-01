@@ -289,6 +289,45 @@ fn worth_fetching(file_id: i64, already_queued: bool, already_stored: bool) -> b
     file_id != 0 && !already_queued && !already_stored
 }
 
+/// Link one message to each of its files, and answer the jobs still to run.
+///
+/// **The link does not wait for the bytes, and does not depend on a job.** A
+/// file sent again gets no job of its own, and a link made after the download
+/// therefore reached only the first message to carry it. A link whose bytes
+/// never arrive has no blob behind it, which every reader shows as "not saved".
+async fn link_and_filter(
+    store: &tgx_archive::Store,
+    chat_id: i64,
+    fresh: Vec<PendingDownload>,
+    queued: &mut HashSet<(i64, &'static str)>,
+) -> Result<Vec<PendingDownload>, tgx_archive::Error> {
+    let mut wanted = Vec::new();
+    for pending in fresh {
+        let job = &pending.job;
+        // A stripped thumbnail: no file of Telegram's, and never archived.
+        if job.file_id == 0 {
+            continue;
+        }
+        store
+            .link_media(
+                chat_id,
+                job.message_id,
+                job.role,
+                job.file_id,
+                job.kind,
+                &job.dest,
+            )
+            .await?;
+        let key = (job.file_id, job.kind);
+        let stored = store.has_blob(job.file_id, job.kind).await?;
+        if worth_fetching(job.file_id, queued.contains(&key), stored) {
+            queued.insert(key);
+            wanted.push(pending);
+        }
+    }
+    Ok(wanted)
+}
+
 /// A setting, spelled the way a log reader wants to read it.
 /// A date setting for the log: the day as typed, or what an empty one means.
 fn day_or<'a>(day: &'a str, open: &'a str) -> &'a str {
@@ -509,8 +548,6 @@ struct Ingest {
     file_id: i64,
     kind: &'static str,
     mime_type: String,
-    role: &'static str,
-    message_id: i64,
     /// Bytes that came inside the message rather than off the wire. Never
     /// archived — see `plan.rs`.
     inline: bool,
@@ -532,8 +569,6 @@ impl Ingest {
             file_id: job.file_id,
             kind: job.kind,
             mime_type: job.mime_type.clone(),
-            role: job.role,
-            message_id: job.message_id,
             inline: job.inline_bytes.is_some(),
             file_name: job
                 .dest
@@ -1576,29 +1611,13 @@ impl<'a> ChatExporter<'a> {
                             // A folder run keeps every job, because the folder
                             // has to be complete whatever the database already
                             // holds.
-                            //
-                            // `has_blob` alone is not enough: nothing reaches
-                            // `blobs` until the pool has run, so two messages
-                            // carrying the same file would both pass it and the
-                            // file would be downloaded twice. `queued_files` is
-                            // what this run has already promised to fetch.
-                            if db {
-                                if let Some(store) = &self.store {
-                                    let fresh: Vec<PendingDownload> = sink.jobs.split_off(before);
-                                    for pending in fresh {
-                                        let id = pending.job.file_id;
-                                        let kind = pending.job.kind;
-                                        let wanted = worth_fetching(
-                                            id,
-                                            queued_files.contains(&(id, kind)),
-                                            id != 0 && store.has_blob(id, kind).await?,
-                                        );
-                                        if wanted {
-                                            queued_files.insert((id, kind));
-                                            sink.jobs.push(pending);
-                                        }
-                                    }
-                                }
+                            // See [`link_and_filter`].
+                            if let Some(store) = &self.store {
+                                let fresh = sink.jobs.split_off(before);
+                                sink.jobs.extend(
+                                    link_and_filter(store, chat.id, fresh, &mut queued_files)
+                                        .await?,
+                                );
                             }
                         }
                         done += 1;
@@ -2013,7 +2032,7 @@ impl<'a> ChatExporter<'a> {
                                 uncommitted += size.as_ref().map_or(0, |s| *s);
                             }
                             // Not fatal: the folder still has it, and the
-                            // `media` row below still records that the message
+                            // `media` row still records that the message
                             // had an attachment. An export must not fail on one
                             // enormous video.
                             Err(tgx_archive::Error::TooLarge { size, .. }) => {
@@ -2036,18 +2055,8 @@ impl<'a> ChatExporter<'a> {
                             }
                         }
                     }
-                    store
-                        .link_media(
-                            chat.id,
-                            item.message_id,
-                            item.role,
-                            item.file_id,
-                            item.kind,
-                            &item.dest,
-                        )
-                        .await?;
                     // **Committed as it goes, not once at the end.** The whole
-                    // ingest used to ride the transaction the read left open,
+                    // ingest used to ride one transaction,
                     // so a 3.1 GB chat reached `close_all` with all of it
                     // uncommitted: the commit and the checkpoint behind it
                     // copied 3.2 GB through the log at 16 MB/s on an exFAT
@@ -2625,6 +2634,62 @@ mod tests {
         assert!(!worth_fetching(77, true, false));
         // A stripped thumbnail has no Telegram file id and is never archived.
         assert!(!worth_fetching(0, false, false));
+    }
+
+    #[tokio::test]
+    async fn every_message_carrying_a_file_is_linked_and_one_job_fetches_it() {
+        let path = std::env::temp_dir().join(format!("tgx-links-{}.sqlite", std::process::id()));
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{s}", path.display()));
+        }
+        let store = tgx_archive::Store::open(&path).await.unwrap();
+        let job = |message_id: i64, file_id: i64| PendingDownload {
+            job: plan::DownloadJob {
+                dest: "photos/photo_1.jpg".into(),
+                thumb_dest: None,
+                preview_dest: None,
+                size: 2,
+                inline_bytes: None,
+                message_id,
+                file_id,
+                kind: "photos",
+                mime_type: "image/jpeg".into(),
+                role: "photo",
+                already_saved: false,
+            },
+            media: None,
+        };
+        let mut queued = HashSet::new();
+        let mut jobs = Vec::new();
+        // Sent, then sent again in the same run; and a blur with no file id.
+        for (message, file) in [(1, 77), (2, 77), (3, 0)] {
+            let fresh = vec![job(message, file)];
+            jobs.extend(
+                link_and_filter(&store, 7, fresh, &mut queued)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(jobs.len(), 1, "one download");
+        assert_eq!(
+            store.media_of(7, 2).await.unwrap()[0].size,
+            None,
+            "nothing has arrived yet, and the link says so"
+        );
+        store
+            .put_blob(77, "photos", "image/jpeg", None, b"px", 1)
+            .await
+            .unwrap();
+        // Sent once more in a later sync, its bytes long stored.
+        let mut queued = HashSet::new();
+        let later = link_and_filter(&store, 7, vec![job(9, 77)], &mut queued).await;
+        assert!(later.unwrap().is_empty());
+        for message in [1, 2, 9] {
+            let files = store.media_of(7, message).await.unwrap();
+            assert_eq!(files.len(), 1, "message {message}");
+            assert_eq!((files[0].file_id, files[0].size), (77, Some(2)));
+        }
+        assert!(store.media_of(7, 3).await.unwrap().is_empty());
     }
 
     /// How many `Progress::Messages` a chat of `total` messages would send.
