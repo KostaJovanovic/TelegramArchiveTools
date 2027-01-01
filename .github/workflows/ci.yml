@@ -68,6 +68,11 @@ jobs:
         if: ${{ hashFiles('reference/MANIFEST.txt') == '' }}
         run: echo "::warning::the parity legs did not run - no corpus on CI (reference/ is gitignored, so json/html/media were skipped)"
 
+      # The same for the analyser: its real-data tests need exports and databases
+      # that are on no CI machine, and a skipped one passes.
+      - name: Note that the analyser's real-data tests did not run
+        run: echo "::warning::the analyser's real-data tests did not run - no exports or databases on CI (tga-db and tga-docs were skipped, and tga-read too without reference/)"
+
       # The window, the exporter's commands and `analyse`; and the Viewer on
       # its own, which ships beside it.
       - name: Release build
