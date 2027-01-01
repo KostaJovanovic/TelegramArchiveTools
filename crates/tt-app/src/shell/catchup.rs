@@ -459,6 +459,7 @@ impl Shell {
         let p = self.palette;
         let running = self.summaries.catchup.running();
         let ready = !self.summaries.using_model()
+            && self.summaries_missing().is_none()
             && self.summaries.catchup.chosen_days().is_ok()
             && self.catchup_records().is_some()
             && !self.catchup_targets().is_empty();
@@ -735,7 +736,9 @@ impl Shell {
         form.set_open(!folded);
         let unfolded = form.openness(ui.ctx()) > 0.0;
         form.show_body_unindented(ui, |ui| self.catchup_form(ui));
-        let holder = self.summaries.holder.is_some();
+        let folder = self.settings.summary_models_dir();
+        self.summaries.look_for_models(&folder, ctx);
+        let holder = self.summaries.holder.is_some() || self.summaries_missing().is_some();
         self.summaries_holder(ui);
         // The band's own rule closes the heading; a second one only when
         // something stands between it and the strip.
@@ -953,6 +956,13 @@ impl Shell {
         }
         if self.catchup_records().is_none() {
             return "Choose the Analysis folder first.".into();
+        }
+        let entries = &self.analysis.state.entries;
+        if entries.is_empty() {
+            return "No exports in the Analysis folder.".into();
+        }
+        if groups(entries).is_empty() {
+            return "No databases in the Analysis folder.".into();
         }
         let targets = self.catchup_targets();
         let messages: usize = targets
@@ -1522,5 +1532,12 @@ mod tests {
         }
         assert_eq!(c.status, super::super::summaries::DIED);
         assert!(matches!(c.cards[0].state, CardState::Failed(_)));
+    }
+
+    #[test]
+    fn an_analysis_folder_without_databases_is_not_nothing_new() {
+        let mut s = Shell::headless();
+        s.analysis.state.root = Some(PathBuf::from("X:\\none"));
+        assert_eq!(s.catchup_line(), "No exports in the Analysis folder.");
     }
 }

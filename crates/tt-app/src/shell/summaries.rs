@@ -380,6 +380,9 @@ pub(super) struct SummariesState {
     /// A look at the port in flight, and when the last one was asked for.
     looking: Option<Receiver<Option<Holder>>>,
     looked: Option<std::time::Instant>,
+    /// `holder` is an answer: a look has come back since the port was last
+    /// ours or in use.
+    port_known: bool,
     /// Stop was pressed once; the second press stops it.
     stop_armed: bool,
     stopping: Option<(Holder, Receiver<Result<(), String>>)>,
@@ -459,6 +462,7 @@ impl Default for SummariesState {
             holder: None,
             looking: None,
             looked: None,
+            port_known: false,
             stop_armed: false,
             stopping: None,
             turns: Vec::new(),
@@ -1020,6 +1024,7 @@ impl Shell {
         let p = self.palette;
         let s = &self.summaries;
         let ready = !s.using_model()
+            && self.summaries_missing().is_none()
             && s.chat.is_some()
             && s.options().is_ok()
             && s.estimate.as_ref().is_some_and(|(_, _, e)| e.messages > 0);
@@ -1077,6 +1082,7 @@ impl Shell {
                         s.stop_armed = false;
                     }
                     s.holder = found;
+                    s.port_known = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => s.looking = None,
@@ -1113,6 +1119,7 @@ impl Shell {
         // The server on the port is ours, or a run is using whatever is.
         if s.keeper.running() || s.using_model() {
             s.holder = None;
+            s.port_known = false;
             return;
         }
         let due = s.looked.is_none_or(|t| t.elapsed() >= LOOK_EVERY);
@@ -1132,10 +1139,42 @@ impl Shell {
         ctx.request_repaint_after(LOOK_EVERY);
     }
 
-    /// Somebody else's server on the port: what it is, what that means for a
-    /// summary, and Stop — pressed twice, because it ends another program's
-    /// process.
+    /// Why no model can answer: none is running, and the models folder has
+    /// none to start. `None` while either is still being looked at, so the
+    /// button does not blink off when the view opens.
+    pub(super) fn summaries_missing(&self) -> Option<&'static str> {
+        let s = &self.summaries;
+        let running =
+            s.keeper.running() || s.holder.as_ref().is_some_and(|h| h.is_llama()) || !s.port_known;
+        let folder = self.settings.summary_models_dir();
+        let found = s.found.as_ref().filter(|f| f.folder == folder)?;
+        if running {
+            return None;
+        }
+        let server = found.server.is_some() || !self.settings.summary_server.is_empty();
+        let model =
+            !found.models.is_empty() || chosen_model(&self.settings, &found.models).is_some();
+        match (server, model) {
+            (true, true) => None,
+            (true, false) => Some("No model in the models folder: see Settings › Summaries."),
+            (false, true) => {
+                Some("No llama-server.exe in the models folder: see Settings › Summaries.")
+            }
+            (false, false) => Some(
+                "No model and no llama-server.exe in the models folder: see Settings › Summaries.",
+            ),
+        }
+    }
+
+    /// What is missing to run a model at all; and somebody else's server on
+    /// the port: what it is, what that means for a summary, and Stop —
+    /// pressed twice, because it ends another program's process.
     pub(super) fn summaries_holder(&mut self, ui: &mut Ui) {
+        if let Some(missing) = self.summaries_missing() {
+            ui.add_space(space::TIGHT);
+            let p = self.palette;
+            block(ui, |ui| ui.label(text(missing, &p)));
+        }
         let Some(h) = self.summaries.holder.clone() else {
             return;
         };
@@ -1724,8 +1763,10 @@ impl Shell {
     /// Clear for a new conversation. Whether a question was sent.
     fn summaries_ask_row(&mut self, ui: &mut Ui) -> bool {
         let p = self.palette;
+        let missing = self.summaries_missing().is_some();
         let s = &mut self.summaries;
-        let ready = s.chat.is_some()
+        let ready = !missing
+            && s.chat.is_some()
             && s.options().is_ok()
             && s.estimate.as_ref().is_some_and(|(_, _, e)| e.messages > 0)
             && !s.using_model();
@@ -2357,6 +2398,50 @@ mod tests {
         assert!(s.status.contains("the text in 1 photo was not read"));
         assert!(s.status.contains("2 recordings not written down"));
         assert_eq!(s.shown, Some(PathBuf::from("2025-01-01_short_sr.md")));
+    }
+
+    /// With nothing installed Summarise is off and says why; a server already
+    /// running, or not yet looked for, is never in its way.
+    #[test]
+    fn a_missing_model_is_said_unless_a_server_is_running() {
+        let mut s = Shell::headless();
+        let folder = s.settings.summary_models_dir();
+        let found = |models: &[&str], server: Option<&str>| {
+            Some(Found {
+                folder: folder.clone(),
+                at: std::time::Instant::now(),
+                models: models.iter().map(PathBuf::from).collect(),
+                server: server.map(PathBuf::from),
+            })
+        };
+        assert_eq!(s.summaries_missing(), None, "nothing looked at yet");
+        s.summaries.found = found(&[], None);
+        assert_eq!(s.summaries_missing(), None, "the port not looked at yet");
+        s.summaries.port_known = true;
+        assert!(s.summaries_missing().unwrap().starts_with("No model and"));
+        s.summaries.found = found(&[], Some("llama-server.exe"));
+        assert!(s.summaries_missing().unwrap().starts_with("No model in"));
+        s.summaries.found = found(&["gemma.gguf"], None);
+        assert!(s
+            .summaries_missing()
+            .unwrap()
+            .starts_with("No llama-server"));
+        s.settings.summary_server = "D:\\llama-server.exe".into();
+        assert_eq!(s.summaries_missing(), None, "one is named in Settings");
+
+        s.settings.summary_server.clear();
+        let on_the_port = |exe: &str| {
+            Some(Holder {
+                pid: 1,
+                exe: PathBuf::from(exe),
+                model: "gemma".into(),
+                ready: true,
+            })
+        };
+        s.summaries.holder = on_the_port("D:\\llama-server.exe");
+        assert_eq!(s.summaries_missing(), None);
+        s.summaries.holder = on_the_port("D:\\other.exe");
+        assert!(s.summaries_missing().is_some(), "no model server");
     }
 
     /// A citation into the chat already open: still loading, or read before
