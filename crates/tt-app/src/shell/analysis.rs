@@ -25,7 +25,7 @@ use tga_run::job::{self, Counted, Request, Wake};
 use tga_run::open;
 use tga_run::people::Tally;
 use tga_run::refresh::{self, Source};
-use tga_run::state::{Mark, Outcome, Pick, Show, Sort, State};
+use tga_run::state::{Mark, Outcome, Pick, Scan, Show, Sort, State};
 use tgx_ui::components::{
     action, badge, button, field, figure, inside, meta, row, rule, text, tick_mark, EmptyState,
     GUTTER,
@@ -57,6 +57,9 @@ pub struct Analysis {
     /// Titles and counts arriving for the rows. `None` once the counter has
     /// finished and hung up.
     counts: Option<Receiver<Counted>>,
+    /// The folder being read, off the window's thread. Asking about another
+    /// replaces it, so a slow answer about the last one is never shown.
+    scan: Option<Receiver<Scan>>,
     /// The destination this view last opened on, by itself. `None` until the
     /// view is first shown, so a launch that never opens Analysis never
     /// scans a drive for it.
@@ -155,7 +158,10 @@ impl Analysis {
     /// Whether a worker still has something to say — for the screenshot,
     /// which must not photograph a list whose figures are still blank.
     pub(super) fn busy(&self) -> bool {
-        self.counts.is_some() || self.run.is_some() || self.people_count.is_some()
+        self.scan.is_some()
+            || self.counts.is_some()
+            || self.run.is_some()
+            || self.people_count.is_some()
     }
 
     /// Bring the saved list in this folder up to date with every listed
@@ -183,7 +189,8 @@ impl Analysis {
     /// keeps its list in its own folder.
     fn people_dir(&self) -> Option<PathBuf> {
         self.state
-            .folder()
+            .root
+            .clone()
             .map(|f| if f.is_file() { refresh::beside(&f) } else { f })
     }
 
@@ -218,12 +225,45 @@ impl Analysis {
         self.people_count = None;
     }
 
-    /// Re-read the folder in the field, and send whatever is new off to be
-    /// counted.
+    /// Read the folder in the field, off the paint thread. What it holds goes
+    /// on screen in [`Self::drain_scan`].
     fn rescan(&mut self, ctx: &egui::Context) {
-        let todo = self.state.rescan();
         self.forget_people();
-        self.count(todo, ctx);
+        let Some(root) = self.state.folder() else {
+            self.scan = None;
+            self.state.show_scan(None);
+            return;
+        };
+        self.state.status = "Reading the folder…".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = wake(ctx);
+        std::thread::Builder::new()
+            .name("tga-scan".into())
+            .spawn(move || {
+                let _ = tx.send(Scan::of(root));
+                wake();
+            })
+            .expect("the OS refused a worker thread");
+        self.scan = Some(rx);
+    }
+
+    /// The folder has been read: show it, and send whatever is new off to be
+    /// counted. Not mid-run — the rows are the run's — so it waits for the end.
+    fn drain_scan(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.scan.as_ref().filter(|_| !self.state.running) else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(scan) => {
+                let todo = self.state.show_scan(Some(scan));
+                self.count(todo, ctx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.state.status = format!("Reading the folder failed: {LOST}");
+            }
+        }
+        self.scan = None;
     }
 
     /// F5: read the folder again. Not mid-run — the rows are the run's.
@@ -234,9 +274,8 @@ impl Analysis {
     }
 
     fn set_path(&mut self, path: &Path, ctx: &egui::Context) {
-        let todo = self.state.set_path(path);
-        self.forget_people();
-        self.count(todo, ctx);
+        self.state.path = path.to_string_lossy().into_owned();
+        self.rescan(ctx);
     }
 
     fn count(&mut self, todo: Vec<Source>, ctx: &egui::Context) {
@@ -343,6 +382,7 @@ impl Analysis {
     /// In a batch, because a run emits one message per topic it reads, and a
     /// ten-topic export would otherwise be ten frames nobody sees.
     pub(super) fn drain(&mut self, ctx: &egui::Context) {
+        self.drain_scan(ctx);
         self.drain_counts();
         self.drain_run();
         self.drain_people();
@@ -503,15 +543,19 @@ impl Analysis {
                 // Pasting a path out of Explorer is how this view is actually
                 // used, so the field is a field and not a label beside a
                 // Choose button.
-                let edited = ui
+                // Read on Enter or on leaving the field, never per letter:
+                // half a path is some other folder, and a scan also renames
+                // the old `report.html` it finds.
+                let left = ui
                     .add_enabled(
                         !running,
                         field(&mut self.state.path, p)
                             .hint_text(r"C:\...\telegram export")
                             .desired_width(width),
                     )
-                    .changed();
-                if edited {
+                    .lost_focus();
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if left && (enter || self.state.folder() != self.state.root) {
                     self.rescan(ctx);
                 }
             });
@@ -541,7 +585,9 @@ impl Analysis {
         }
         let bare = egui::Frame::NONE.fill(p.bg);
         if self.state.entries.is_empty() {
-            let empty = if self.state.folder().is_none() {
+            let empty = if self.scan.is_some() {
+                EmptyState::new("Reading the folder…", None)
+            } else if self.state.root.is_none() {
                 EmptyState::new(
                     "Choose an export",
                     Some(
@@ -636,7 +682,7 @@ impl Analysis {
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && !needle.is_empty()
                 {
-                    if let Some(dir) = self.state.folder() {
+                    if let Some(dir) = &self.state.root {
                         self.search_all =
                             Some((needle.to_string(), dir.to_string_lossy().into_owned()));
                     }
@@ -974,6 +1020,29 @@ mod tests {
         super::end_lost_run(&mut state);
         assert!(!state.running);
         assert!(state.status.contains("1 failed"), "{}", state.status);
+    }
+
+    #[test]
+    fn a_folder_is_read_off_the_window_and_the_last_one_asked_for_wins() {
+        let base = std::env::temp_dir().join(format!("tt-app-scan-{}", std::process::id()));
+        for name in ["A", "B"] {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            std::fs::write(dir.join("result.json"), b"{}").expect("write");
+        }
+        let ctx = super::egui::Context::default();
+        let mut a = super::Analysis::default();
+        a.set_path(&base.join("A"), &ctx);
+        assert!(a.state.root.is_none(), "nothing is read on this thread");
+        a.set_path(&base.join("B"), &ctx);
+        let t = std::time::Instant::now();
+        while a.scan.is_some() && t.elapsed().as_secs() < 10 {
+            a.drain(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(a.state.root, Some(base.join("B")));
+        assert_eq!(a.state.entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

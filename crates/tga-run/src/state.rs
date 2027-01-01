@@ -178,6 +178,25 @@ impl Sort {
     }
 }
 
+/// What a folder holds, read off the disk and not yet on screen.
+pub struct Scan {
+    root: PathBuf,
+    combined: Option<PathBuf>,
+    targets: Vec<Target>,
+}
+
+impl Scan {
+    /// Read the folder. On a slow drive this takes seconds, so the window
+    /// does it on a thread and hands the answer to [`State::show_scan`].
+    pub fn of(root: PathBuf) -> Self {
+        Scan {
+            combined: Some(crate::refresh::together_path(&root)).filter(|p| p.is_file()),
+            targets: crate::refresh::library(&root),
+            root,
+        }
+    }
+}
+
 pub struct State {
     /// Exactly what is in the path field. The folder is read back out of it
     /// rather than kept in a second string: two copies of the same path is how
@@ -276,7 +295,14 @@ impl State {
     /// after every analysis, and a list that blanked its figures and its
     /// selection each time would be a list nobody could work through.
     pub fn rescan(&mut self) -> Vec<Source> {
-        let root = self.folder();
+        let scan = self.folder().map(Scan::of);
+        self.show_scan(scan)
+    }
+
+    /// [`State::rescan`]'s half that touches no disk: put a folder already
+    /// read on screen. `None` is an empty path field.
+    pub fn show_scan(&mut self, scan: Option<Scan>) -> Vec<Source> {
+        let root = scan.as_ref().map(|s| s.root.clone());
         let same = root.is_some() && root == self.root;
         if !same {
             self.generation += 1;
@@ -284,24 +310,26 @@ impl State {
             // Waiting on a folder no longer on screen.
             self.uncounted.clear();
         }
-        self.root = root.clone();
-        self.combined = root
-            .as_deref()
-            .map(crate::refresh::together_path)
-            .filter(|p| p.is_file());
-
-        let Some(root) = root else {
+        self.root = root;
+        let Some(Scan {
+            root,
+            combined,
+            targets,
+        }) = scan
+        else {
+            self.combined = None;
             self.entries.clear();
             self.status = "Choose an export folder.".into();
             return Vec::new();
         };
+        self.combined = combined;
         let known: HashMap<PathBuf, Entry> = std::mem::take(&mut self.entries)
             .into_iter()
             .map(|e| (e.target.path().to_path_buf(), e))
             .collect();
 
         let mut uncounted = Vec::new();
-        for target in crate::refresh::library(&root) {
+        for target in targets {
             let path = target.path().to_path_buf();
             let entry = match known.get(&path).filter(|_| same) {
                 Some(old) => Entry {
