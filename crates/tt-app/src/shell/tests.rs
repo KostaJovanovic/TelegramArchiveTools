@@ -1177,6 +1177,18 @@ fn an_answer_to_a_search_nobody_is_asking_any_more_is_dropped() {
 }
 
 #[test]
+fn a_sync_of_the_open_chat_is_said_until_it_is_read_again() {
+    let dev = db(1, "Dev");
+    let mut s = viewing(&dev, vec![message(1, false, 1)]);
+    s.apply(done(2, None, db(2, "Mum").path.to_str()));
+    assert!(!s.viewer.synced_since, "another chat's sync");
+    s.apply(done(1, None, dev.path.to_str()));
+    assert!(s.viewer.synced_since);
+    s.viewer_open(dev, None);
+    assert!(!s.viewer.synced_since);
+}
+
+#[test]
 fn a_search_still_running_when_the_chat_changes_is_forgotten() {
     let mut s = viewing(&db(1, "Dev"), vec![message(1, false, 1)]);
     s.viewer.query = "rok".into();

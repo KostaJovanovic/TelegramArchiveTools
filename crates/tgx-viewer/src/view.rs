@@ -150,6 +150,9 @@ pub struct Viewer {
     /// like one that "holds no messages", which invites exporting it again
     /// over a good file.
     pub load_error: Option<String>,
+    /// The chat was synced since its rows were read. Said under the list
+    /// rather than read again on its own, which would move what is being read.
+    pub synced_since: bool,
     pub rows: Vec<Row>,
     /// Message id to its index in `rows`.
     pub index: HashMap<i64, usize>,
@@ -327,6 +330,24 @@ impl Viewer {
             .is_some_and(|d| d.path == path && d.chat_id == chat_id)
     }
 
+    /// A sync has finished with this database; if it is the one on screen,
+    /// the list says so.
+    pub fn synced(&mut self, path: &std::path::Path, chat_id: i64) {
+        // The sync and the list may spell one folder differently.
+        let same = |a: &std::path::Path| {
+            a == path
+                || a.canonicalize()
+                    .is_ok_and(|a| path.canonicalize().is_ok_and(|b| a == b))
+        };
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|d| d.chat_id == chat_id && same(&d.path))
+        {
+            self.synced_since = true;
+        }
+    }
+
     /// Something to wait for before a photograph: a database or a picture
     /// still being read.
     pub fn busy(&self) -> bool {
@@ -371,7 +392,12 @@ impl Viewer {
             .show_inside(ui, |ui| {
                 rule(ui, p);
                 ui.add_space(space::TIGHT);
-                row(ui, |ui| ui.label(figure(self.summary(), p)));
+                row(ui, |ui| {
+                    ui.label(figure(self.summary(), p));
+                    if self.synced_since && !self.showing_found {
+                        ui.label(text("Synced since you opened it. Reload shows what is new.", p));
+                    }
+                });
                 ui.add_space(space::TIGHT);
             });
 
@@ -1210,6 +1236,7 @@ impl Viewer {
         self.open = Some(db);
         self.loading = true;
         self.load_error = None;
+        self.synced_since = false;
         self.rows.clear();
         self.index.clear();
         self.shown.clear();
