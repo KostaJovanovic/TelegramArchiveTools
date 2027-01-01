@@ -1103,9 +1103,5 @@ mod tests {
         // The measured case the media leg caught: folder and media_type
         // deliberately disagree.
         assert_eq!(kind_for("sticker", "video/webm"), "video_files");
-        assert_eq!(
-            tgx_media::names::media_type("video_files"),
-            Some("video_file")
-        );
     }
 }

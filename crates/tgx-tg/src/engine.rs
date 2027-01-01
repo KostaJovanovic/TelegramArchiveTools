@@ -368,8 +368,11 @@ fn topic_head(t: &Topic) -> Map<String, Value> {
     if !t.created_by.is_empty() {
         head.insert("topic_created_by".into(), json!(t.created_by));
     }
-    if let Some((date, _)) = tgx_format::date_pair(t.created_date) {
-        head.insert("topic_created".into(), json!(date));
+    // General is synthesised, not listed, so it has no date: 0, not the epoch.
+    if t.created_date != 0 {
+        if let Some((date, _)) = tgx_format::date_pair(t.created_date) {
+            head.insert("topic_created".into(), json!(date));
+        }
     }
     // A string, as Desktop's own extension fields carry ids: a 64-bit
     // document id does not survive a JSON reader that parses numbers as
@@ -2173,6 +2176,8 @@ impl<'a> ChatExporter<'a> {
 mod finish;
 mod payload;
 mod peers;
+
+pub(crate) use finish::{topic_origin, topic_state};
 
 /// How often a read pass reports the messages it has written.
 ///

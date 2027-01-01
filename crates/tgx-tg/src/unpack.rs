@@ -24,6 +24,7 @@
 //! a message Telegram no longer returns is still a message somebody sent.
 
 use crate::config::Settings;
+use crate::engine::{topic_origin, topic_state};
 use crate::output::Output;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -232,13 +233,15 @@ async fn unpack_chat(
             continue;
         }
         done.topics += 1;
+        let opened_by = head.get("topic_created_by").and_then(Value::as_str);
+        let opened_by = opened_by.and_then(|k| names.get(k)).map_or("", |n| n);
         entries.push(tgx_html::index::IndexEntry {
             href: format!("{dirname}/messages.html"),
             title: topic_title.clone(),
             initials: tgx_format::peer::initials_from_title(&topic_title).unwrap_or_default(),
             colour: tgx_html::userpic::userpic_class(&id.to_string(), None),
             detail: topic_state(&head),
-            subname: topic_origin(&head, &names),
+            subname: topic_origin(&head, opened_by),
             messages,
         });
     }
@@ -516,37 +519,6 @@ pub fn presentation(payload: &Map<String, Value>, dir: &Path) -> Option<Map<Stri
     let mut p = Map::new();
     p.insert("preview".into(), pv);
     Some(p)
-}
-
-/// `pinned`, `closed`, `hidden`, joined — the engine's `topic_state`, read off
-/// the head it wrote rather than off a listing.
-fn topic_state(head: &Map<String, Value>) -> Option<String> {
-    let marks: Vec<&str> = [
-        ("topic_pinned", "pinned"),
-        ("topic_closed", "closed"),
-        ("topic_hidden", "hidden"),
-    ]
-    .into_iter()
-    .filter(|(key, _)| head.get(*key).and_then(Value::as_bool) == Some(true))
-    .map(|(_, mark)| mark)
-    .collect();
-    (!marks.is_empty()).then(|| marks.join(", "))
-}
-
-/// `opened by Ivana, 2025-12-14` — or just the date, when nothing this chat
-/// wrote names the creator. General carries no date, so no line.
-fn topic_origin(head: &Map<String, Value>, names: &HashMap<String, String>) -> Option<String> {
-    let created = head.get("topic_created").and_then(Value::as_str)?;
-    let date = created.get(..10)?;
-    let by = head
-        .get("topic_created_by")
-        .and_then(Value::as_str)
-        .and_then(|k| names.get(k))
-        .filter(|n| !n.is_empty());
-    Some(match by {
-        Some(who) => format!("opened by {who}, {date}"),
-        None => format!("opened {date}"),
-    })
 }
 
 #[cfg(test)]

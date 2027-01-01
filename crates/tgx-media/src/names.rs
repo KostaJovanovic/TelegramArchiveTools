@@ -177,18 +177,6 @@ pub fn kind_for(media_type: &str, mime_type: &str) -> &'static str {
     }
 }
 
-/// The JSON `media_type` for a kind, if it has one.
-pub fn media_type(kind: &str) -> Option<&'static str> {
-    match kind {
-        "video_files" => Some("video_file"),
-        "voice_messages" => Some("voice_message"),
-        "video_messages" => Some("video_message"),
-        "stickers" => Some("sticker"),
-        "animations" => Some("animation"),
-        _ => None,
-    }
-}
-
 /// Assigns Desktop-style names within **one output folder**.
 ///
 /// One instance per folder, i.e. one per topic when topics are split, so each
