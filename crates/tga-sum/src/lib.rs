@@ -136,6 +136,12 @@ const LEAST_BUDGET: usize = 1_000;
 /// at the end rather than summarised: there is nothing to summarise.
 pub const LEAST_TOPIC: usize = 5;
 
+/// The parts' stories may take one part in this many of the room their notes
+/// share with them, when the two do not fit whole. A story cites nothing and
+/// one comes with every part, so a month's alone were bigger than the
+/// context, and the facts that carry the citations got no room at all.
+const STORIES_SHARE: usize = 2;
+
 /// Notes are merged at most this many times before the least important are
 /// dropped instead.
 const MERGE_ROUNDS: usize = 3;
@@ -961,8 +967,10 @@ impl Run<'_> {
         Ok(Gathered::Notes(notes, days))
     }
 
-    /// Notes cut down until they fit `room`: merged by the model first, then,
-    /// if that does not get there, the least important dropped.
+    /// Notes cut down until they fit `room`: stories past their share
+    /// ([`STORIES_SHARE`]) left out evenly over the days, the facts merged by
+    /// the model first, then, if that does not get there, the least important
+    /// dropped.
     fn fit(
         &self,
         about: &prompt::About,
@@ -973,12 +981,28 @@ impl Run<'_> {
         // The stories are never merged: each is already one part's gist, and
         // the merge prompt knows only notes. They go back in by day, ahead
         // of their day's notes (the sort is stable).
-        let (stories, notes): (Vec<Note>, Vec<Note>) = notes.into_iter().partition(Note::is_story);
-        let told = if stories.is_empty() {
-            0
-        } else {
-            self.tokens(&lines_of(&stories))? + 1
+        let whole = self.tokens(&lines_of(&notes))? <= room;
+        let (mut stories, notes): (Vec<Note>, Vec<Note>) =
+            notes.into_iter().partition(Note::is_story);
+        let of = stories.len();
+        let told = loop {
+            if stories.is_empty() {
+                break 0;
+            }
+            let told = self.tokens(&lines_of(&stories))? + 1;
+            let share = room / STORIES_SHARE;
+            if whole || told <= share {
+                break told;
+            }
+            let keep = (stories.len() * share / told).min(stories.len() - 1);
+            stories = spread(stories, keep);
         };
+        if stories.len() < of {
+            on(Event::Say(format!(
+                "{of} parts' stories do not fit: kept {}, spread over the days",
+                stories.len()
+            )));
+        }
         let mut kept = self.fit_notes(about, notes, room.saturating_sub(told), on)?;
         kept.splice(0..0, stories);
         kept.sort_by(|a, b| a.day.cmp(&b.day));
@@ -1710,6 +1734,17 @@ fn document_input(row: &Row, doc: &tga_notes::Attachment, keep: Option<usize>) -
     (s, early)
 }
 
+/// `keep` of `items`, evenly spaced, in their order.
+fn spread<T>(items: Vec<T>, keep: usize) -> Vec<T> {
+    let n = items.len().max(1);
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i * keep / n != (i + 1) * keep / n)
+        .map(|(_, item)| item)
+        .collect()
+}
+
 fn lines_of(notes: &[Note]) -> String {
     notes.iter().map(Note::line).collect::<Vec<_>>().join("\n")
 }
@@ -2309,6 +2344,14 @@ mod tests {
         .unwrap();
         assert_eq!(n.line(), "- 2024-12-02 [major] Strike. [#1, #2]");
         assert!(Note::from_json(&json!({"what": ""})).is_none());
+    }
+
+    #[test]
+    fn what_is_kept_of_too_many_is_spread_over_all_of_them() {
+        assert_eq!(spread((0..9).collect(), 3), [2, 5, 8]);
+        assert_eq!(spread((0..5).collect(), 5), [0, 1, 2, 3, 4]);
+        assert_eq!(spread((0..7).collect::<Vec<_>>(), 4).len(), 4);
+        assert!(spread((0..5).collect::<Vec<_>>(), 0).is_empty());
     }
 
     #[test]
