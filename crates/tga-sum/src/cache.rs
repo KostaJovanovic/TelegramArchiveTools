@@ -78,7 +78,7 @@ impl Cache {
 ///
 /// The side file's name is unique to the write, so a summary and a question
 /// keeping the same part at once do not write into one file.
-pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let mut part = path.as_os_str().to_owned();
     part.push(format!(

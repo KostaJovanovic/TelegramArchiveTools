@@ -10,8 +10,8 @@
 //! written.
 //!
 //! **"Since the last catch-up" is counted in database updates**: see
-//! `tga_run::catchup`. Each chat keeps its own bookmark, and only a summary
-//! that was saved moves it.
+//! `tga_run::catchup`. Each chat keeps its own bookmark, and only a whole
+//! summary that was saved, of everything new, moves it.
 //!
 //! A card's **Ask about these days** opens the chat on the One chat page, on
 //! the same days, with the card's summary and the question box under it.
@@ -222,9 +222,12 @@ impl CatchupState {
             }
         }
         let Some(job) = &self.job else { return };
-        let batch: Vec<Progress> = job.events.try_iter().collect();
+        let (batch, closed) = super::summaries::arrived(&job.events);
         for p in batch {
             self.apply(p);
+        }
+        if closed && self.job.is_some() {
+            self.apply(Progress::Done(Err(super::summaries::DIED.into())));
         }
     }
 
@@ -456,6 +459,7 @@ impl Shell {
         let p = self.palette;
         let running = self.summaries.catchup.running();
         let ready = !self.summaries.using_model()
+            && self.summaries_missing().is_none()
             && self.summaries.catchup.chosen_days().is_ok()
             && self.catchup_records().is_some()
             && !self.catchup_targets().is_empty();
@@ -732,7 +736,9 @@ impl Shell {
         form.set_open(!folded);
         let unfolded = form.openness(ui.ctx()) > 0.0;
         form.show_body_unindented(ui, |ui| self.catchup_form(ui));
-        let holder = self.summaries.holder.is_some();
+        let folder = self.settings.summary_models_dir();
+        self.summaries.look_for_models(&folder, ctx);
+        let holder = self.summaries.holder.is_some() || self.summaries_missing().is_some();
         self.summaries_holder(ui);
         // The band's own rule closes the heading; a second one only when
         // something stands between it and the strip.
@@ -950,6 +956,13 @@ impl Shell {
         }
         if self.catchup_records().is_none() {
             return "Choose the Analysis folder first.".into();
+        }
+        let entries = &self.analysis.state.entries;
+        if entries.is_empty() {
+            return "No exports in the Analysis folder.".into();
+        }
+        if groups(entries).is_empty() {
+            return "No databases in the Analysis folder.".into();
         }
         let targets = self.catchup_targets();
         let messages: usize = targets
@@ -1239,6 +1252,13 @@ impl Shell {
                         }
                     }
                     if let CardState::Done(done) = &card.state {
+                        let missing = done.missing();
+                        if !missing.is_empty() {
+                            ui.add_space(space::STEP);
+                            block(ui, |ui| {
+                                ui.add(egui::Label::new(meta(missing, &p)).wrap());
+                            });
+                        }
                         ui.add_space(space::STEP);
                         row(ui, |ui| {
                             if button(ui, "Copy", true, false, &p).clicked() {
@@ -1475,5 +1495,49 @@ mod tests {
         assert_eq!(fraction, 0.5);
         assert!(line.starts_with("2 of 4 chats · took "), "{line}");
         assert!(c.started.is_none());
+    }
+
+    /// A worker that dies without an ending is a failed run, not one shown
+    /// running for good.
+    #[test]
+    fn a_run_whose_worker_died_is_over() {
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let job = run::spawn(
+            waiting(1).into_iter().map(|c| c.group).collect(),
+            run::Options {
+                days: Days::SinceLast,
+                from_last: true,
+                by_topic: false,
+                lang: Default::default(),
+            },
+            super::super::summaries::summary_server(&Default::default()),
+            Default::default(),
+            PathBuf::new(),
+            std::sync::Arc::new(move || {
+                if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    panic!("the worker dies at its first word");
+                }
+            }),
+        );
+        let mut c = CatchupState {
+            cards: waiting(1),
+            job: Some(job),
+            ..Default::default()
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while c.running() {
+            assert!(std::time::Instant::now() < until, "still shown running");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            c.drain();
+        }
+        assert_eq!(c.status, super::super::summaries::DIED);
+        assert!(matches!(c.cards[0].state, CardState::Failed(_)));
+    }
+
+    #[test]
+    fn an_analysis_folder_without_databases_is_not_nothing_new() {
+        let mut s = Shell::headless();
+        s.analysis.state.root = Some(PathBuf::from("X:\\none"));
+        assert_eq!(s.catchup_line(), "No exports in the Analysis folder.");
     }
 }

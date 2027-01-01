@@ -141,7 +141,8 @@ fn entities(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // By bytes: twelve of them may end inside a letter like "č".
+        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -232,5 +233,10 @@ mod tests {
             ),
             "Prvi red\ndrugi & treći\n— Ana"
         );
+        // A bare `&` with a letter of two bytes across the twelfth.
+        for pad in 0..12 {
+            let s = format!("&{}čšž; A &amp; B", "a".repeat(pad));
+            assert_eq!(tags_off(&s), s.replace("&amp;", "&"));
+        }
     }
 }

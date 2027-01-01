@@ -17,13 +17,16 @@
 //!
 //! The card holds one model, so the caller frees it first (`tga-run`), as for
 //! the OCR. One process each reads every file, one at a time: loading a
-//! model is ~15 s.
+//! model is ~15 s. Every wait for one has a limit and ends on a stop, so a
+//! Python that hangs does not hold the run.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -47,6 +50,17 @@ const SERBIAN: [&str; 3] = ["sr", "hr", "bs"];
 /// The two versions together past this go unstitched: ReVision's
 /// `MERGE_CAP`, ~7,000 tokens.
 const MERGE_CAP: usize = 24_000;
+
+/// The longest a runner may take to load its models: ~15 s from a fast disk,
+/// minutes from a slow one.
+const LOAD_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// The longest one recording may take. Hours of video on the card fit inside
+/// it; a runner that has stopped answering does not hold the run for good.
+const FILE_LIMIT: Duration = Duration::from_secs(60 * 60);
+
+/// How often a wait for a runner looks at the cancel flag.
+const TICK: Duration = Duration::from_millis(200);
 
 /// The Telegram media kinds that carry speech.
 pub const KINDS: [&str; 4] = ["voice_message", "video_message", "video_file", "audio_file"];
@@ -131,13 +145,29 @@ impl Heard {
         let joined: Vec<&str> = self.lines.iter().map(|(_, t)| t.as_str()).collect();
         crate::ocr::cut_loops(&joined.join(" "))
     }
+
+    /// As it is kept while it waits to be stitched.
+    pub fn to_json(&self) -> String {
+        json!({ "lines": self.lines, "alt": self.alt }).to_string()
+    }
+
+    pub fn from_json(text: &str) -> Option<Heard> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        Some(Heard {
+            lines: serde_json::from_value(v.get("lines")?.clone()).ok()?,
+            alt: v.get("alt")?.as_str()?.to_string(),
+        })
+    }
 }
 
 /// A running runner, ended when dropped.
 struct Runner {
     child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// Its lines, read on a thread of their own: a read of a pipe cannot be
+    /// given up, and a wait for a channel can. The thread ends with the
+    /// runner, whose end closes the pipe.
+    output: Receiver<std::io::Result<String>>,
 }
 
 impl Drop for Runner {
@@ -152,7 +182,13 @@ fn bad(what: &str, e: impl std::fmt::Display) -> Error {
 }
 
 impl Runner {
-    fn start(python: &Path, script: &Path, args: &[&Path], what: &str) -> Result<Self, Error> {
+    fn start(
+        python: &Path,
+        script: &Path,
+        args: &[&Path],
+        what: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Self, Error> {
         let mut command = Command::new(python);
         // Isolated: nothing beside the script or in the user's site is
         // imported. `-I` ignores PYTHONIOENCODING, so UTF-8 mode instead.
@@ -173,68 +209,170 @@ impl Runner {
             .spawn()
             .map_err(|e| bad(what, format!("did not start: {e}")))?;
         let input = child.stdin.take().expect("piped");
-        let output = BufReader::new(child.stdout.take().expect("piped"));
+        let output = lines_of(child.stdout.take().expect("piped"));
         let mut runner = Runner {
             child,
             input,
             output,
         };
         // `{"ready": "cuda" | "cpu"}` once the model is loaded.
-        if runner.line(what)?.get("ready").is_none() {
+        let ready = runner.line(what, LOAD_LIMIT, cancel)?;
+        if ready.get("ready").is_none() {
             return Err(bad(what, "did not start"));
         }
         Ok(runner)
     }
 
-    fn line(&mut self, what: &str) -> Result<Value, Error> {
-        let mut line = String::new();
-        let n = self.output.read_line(&mut line).map_err(|e| bad(what, e))?;
-        if n == 0 {
-            return Err(bad(what, "stopped"));
+    /// The runner's next line, waited for at most `limit` and only until a
+    /// stop.
+    fn line(&mut self, what: &str, limit: Duration, cancel: &AtomicBool) -> Result<Value, Error> {
+        let until = Instant::now() + limit;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            match self.output.recv_timeout(TICK) {
+                Ok(line) => {
+                    let line = line.map_err(|e| bad(what, e))?;
+                    return serde_json::from_str(&line).map_err(|e| bad(what, e));
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(bad(what, "stopped")),
+                Err(RecvTimeoutError::Timeout) if Instant::now() > until => {
+                    return Err(bad(
+                        what,
+                        format!("no answer in {} min", limit.as_secs() / 60),
+                    ));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
         }
-        serde_json::from_str(&line).map_err(|e| bad(what, e))
     }
 
-    fn ask(&mut self, key: &str, path: &Path, what: &str) -> Result<Value, Error> {
+    fn ask(
+        &mut self,
+        key: &str,
+        path: &Path,
+        what: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Value, Error> {
         let ask = json!({ "key": key, "path": path.to_string_lossy() });
         writeln!(self.input, "{ask}")
             .and_then(|()| self.input.flush())
             .map_err(|e| bad(what, e))?;
-        self.line(what)
+        self.line(what, FILE_LIMIT, cancel)
     }
 }
 
-/// Every recording written down: key → what was heard, no lines when it holds
-/// no speech (silence, music, a video without sound). A file Whisper could
-/// not read is left out, so it is tried again next time; so is every file
-/// after a Whisper that dies, which is said, not raised. A stop ends the run
-/// after the file it is on. Stitching the two Serbian versions needs Gemma,
-/// so it is the caller's next step ([`stitch`]).
+/// `output`'s lines, from a thread that reads them until it ends.
+fn lines_of(output: ChildStdout) -> Receiver<std::io::Result<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("tga-sum-speech".into())
+        .spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        })
+        .expect("the OS refused a worker thread");
+    rx
+}
+
+/// What every run's folder in the temporary folder is called, before its
+/// number.
+const FOLDER: &str = "tgx-whisper-";
+
+/// A folder for one run's voice files, removed with everything in it when
+/// dropped. A program that is killed drops nothing, so each run first removes
+/// what earlier ones left: [`Folder::LOCK`] is held open and unshared for as
+/// long as a run goes, and a folder whose lock can be deleted is nobody's.
+struct Folder {
+    path: PathBuf,
+    lock: Option<std::fs::File>,
+}
+
+impl Folder {
+    const LOCK: &'static str = "in-use";
+
+    fn new() -> std::io::Result<Folder> {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let temp = std::env::temp_dir();
+        Folder::clear(&temp);
+        let path = temp.join(format!(
+            "{FOLDER}{}-{}",
+            std::process::id(),
+            RUNS.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path)?;
+        let mut open = std::fs::File::options();
+        open.create(true).truncate(true).write(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 0);
+        let lock = Some(open.open(path.join(Folder::LOCK))?);
+        Ok(Folder { path, lock })
+    }
+
+    /// Remove the folders in `temp` that no run holds.
+    fn clear(temp: &Path) {
+        for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(FOLDER) {
+                continue;
+            }
+            let free = match std::fs::remove_file(entry.path().join(Folder::LOCK)) {
+                Ok(()) => true,
+                // Killed before it had one, or an older version's, which
+                // wrote none.
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if free {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        drop(self.lock.take());
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Every recording written down, `heard` given each as it is done: no lines
+/// when it holds no speech (silence, music, a video without sound). A file
+/// Whisper could not read is left out, so it is tried again next time; so is
+/// every file after a Whisper that dies or stops answering, which is said,
+/// not raised. A stop ends the run at once. Stitching the two Serbian
+/// versions needs Gemma, so it is the caller's next step ([`stitch`]).
+///
+/// `items` gives `total` recordings or fewer, and is asked for the next only
+/// when the last is done: each is a whole file in memory.
 pub fn transcribe_all(
     whisper: &Whisper,
-    items: Vec<Recording>,
+    total: usize,
+    items: &mut dyn Iterator<Item = Recording>,
     cancel: &AtomicBool,
+    heard: &mut dyn FnMut(String, Heard),
     say: &mut dyn FnMut(String),
-) -> Result<HashMap<String, Heard>, Error> {
-    let mut out = HashMap::new();
-    if items.is_empty() {
-        return Ok(out);
-    }
-    let dir = std::env::temp_dir().join(format!("tgx-whisper-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| bad("Whisper", e))?;
+) -> Result<(), Error> {
     let result = (|| {
+        let folder = Folder::new().map_err(|e| bad("Whisper", e))?;
+        let dir = &folder.path;
         let script = dir.join("whisper_run.py");
         std::fs::write(&script, RUNNER).map_err(|e| bad("Whisper", e))?;
         let mut args = vec![whisper.model.as_path()];
         args.extend(whisper.serbian.as_deref());
-        let mut runner = Runner::start(&whisper.python, &script, &args, "Whisper")?;
+        let mut runner = Runner::start(&whisper.python, &script, &args, "Whisper", cancel)?;
         let mut voices = match &whisper.voices {
             Some(tool) => {
                 let script = dir.join("diarize_run.py");
                 std::fs::write(&script, VOICES_RUNNER).map_err(|e| bad("Speakers", e))?;
                 // Without it the transcript stays as Whisper wrote it.
-                match Runner::start(&tool.python, &script, &[tool.model.as_path()], "Speakers") {
+                let model = [tool.model.as_path()];
+                match Runner::start(&tool.python, &script, &model, "Speakers", cancel) {
                     Ok(r) => Some(r),
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(e) => {
                         say(format!("Speakers not told apart: {e}"));
                         None
@@ -243,8 +381,7 @@ pub fn transcribe_all(
             }
             None => None,
         };
-        let total = items.len();
-        for (n, item) in items.into_iter().enumerate() {
+        for (n, item) in items.enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
@@ -252,26 +389,20 @@ pub fn transcribe_all(
             if std::fs::write(&path, &item.bytes).is_err() {
                 continue;
             }
-            let got = runner.ask(&item.key, &path, "Whisper");
-            let got = match got {
-                Ok(v) if v.get("error").is_none() => v,
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&path);
-                    continue;
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(e);
-                }
-            };
-            let mut heard = heard_from(&got);
-            if let (Some(v), false) = (voices.as_mut(), heard.lines.is_empty()) {
-                match v.ask(&item.key, &path, "Speakers") {
+            let got = runner.ask(&item.key, &path, "Whisper", cancel)?;
+            if got.get("error").is_some() {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let mut one = heard_from(&got);
+            if let (Some(v), false) = (voices.as_mut(), one.lines.is_empty()) {
+                match v.ask(&item.key, &path, "Speakers", cancel) {
                     Ok(t) if t.get("error").is_none() => {
                         let secs = got.get("secs").and_then(Value::as_f64).unwrap_or(0.0);
-                        heard.lines = label(&heard.lines, &turns(&t), secs);
+                        one.lines = label(&one.lines, &turns(&t), secs);
                     }
                     Ok(_) => {}
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(e) => {
                         say(format!("Speakers not told apart: {e}"));
                         voices = None;
@@ -279,21 +410,20 @@ pub fn transcribe_all(
                 }
             }
             let _ = std::fs::remove_file(&path);
-            out.insert(item.key, heard);
+            heard(item.key, one);
             say(format!("Listening: {} of {total}", n + 1));
         }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&dir);
     // Speech is an extra, like the photos: a Whisper that will not start or
     // dies keeps what it heard and the summary goes on. Only a stop ends it.
     match result {
         Err(Error::Cancelled) => Err(Error::Cancelled),
         Err(e) => {
             say(format!("Whisper stopped: {e}"));
-            Ok(out)
+            Ok(())
         }
-        Ok(()) => Ok(out),
+        Ok(()) => Ok(()),
     }
 }
 
@@ -606,17 +736,157 @@ mod tests {
             serbian: None,
             voices: None,
         };
-        let item = Recording {
-            key: "k".into(),
+        let mut said = Vec::new();
+        transcribe_all(
+            &whisper,
+            1,
+            &mut [recording("k")].into_iter(),
+            &AtomicBool::new(false),
+            &mut |_, _| panic!("nothing was heard"),
+            &mut |s| said.push(s),
+        )
+        .unwrap();
+        assert!(said.iter().any(|s| s.starts_with("Whisper stopped")));
+    }
+
+    fn recording(key: &str) -> Recording {
+        Recording {
+            key: key.into(),
             bytes: b"x".to_vec(),
             suffix: ".ogg".into(),
+        }
+    }
+
+    /// A stand-in for Python: a batch file that is ready at once and then
+    /// does `then`. No Whisper, no card.
+    #[cfg(windows)]
+    fn stand_in(name: &str, then: &str) -> (PathBuf, Whisper) {
+        let dir =
+            std::env::temp_dir().join(format!("tga-sum-runner-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let python = dir.join("python.bat");
+        std::fs::write(
+            &python,
+            format!("@echo off\r\necho {{\"ready\": \"cpu\"}}\r\n{then}\r\n"),
+        )
+        .unwrap();
+        let whisper = Whisper {
+            python,
+            model: dir.clone(),
+            serbian: None,
+            voices: None,
         };
-        let mut said = Vec::new();
-        let got = transcribe_all(&whisper, vec![item], &AtomicBool::new(false), &mut |s| {
-            said.push(s)
+        (dir, whisper)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn each_recording_is_read_and_handed_on_before_the_next_is_loaded() {
+        let (dir, whisper) = stand_in(
+            "each",
+            "set /p ask=\r\necho {\"lang\": \"sr\", \"segs\": [[0, \"prvi\"]], \"alt\": \"prvi.\"}\r\n\
+             set /p ask=\r\necho {\"lang\": \"en\", \"segs\": []}",
+        );
+        let log = std::cell::RefCell::new(Vec::new());
+        let mut items = ["a", "b"].into_iter().map(|k| {
+            log.borrow_mut().push(format!("load {k}"));
+            recording(k)
         });
-        assert!(got.unwrap().is_empty());
-        assert!(said.iter().any(|s| s.starts_with("Whisper stopped")));
+        transcribe_all(
+            &whisper,
+            2,
+            &mut items,
+            &AtomicBool::new(false),
+            &mut |k, h| log.borrow_mut().push(format!("heard {k}: {}", h.text())),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            log.into_inner(),
+            ["load a", "heard a: prvi", "load b", "heard b: "]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_silent_whisper_is_given_up_on_a_stop_and_at_its_limit() {
+        let (dir, whisper) = stand_in("silent", "ping -n 20 127.0.0.1 >nul");
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let out = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            transcribe_all(
+                &whisper,
+                1,
+                &mut [recording("a")].into_iter(),
+                &cancel,
+                &mut |_, _| panic!("nothing was heard"),
+                &mut |_| {},
+            )
+        });
+        assert!(matches!(out, Err(Error::Cancelled)), "{out:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let never = AtomicBool::new(false);
+        let script = dir.join("none.py");
+        let mut runner = Runner::start(&whisper.python, &script, &[], "Whisper", &never).unwrap();
+        let out = runner.line("Whisper", Duration::from_millis(300), &never);
+        assert!(
+            matches!(&out, Err(Error::Bad(m)) if m.contains("no answer")),
+            "{out:?}"
+        );
+        drop(runner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_killed_runs_files_go_on_the_next_run_and_a_running_ones_stay() {
+        let temp = std::env::temp_dir().join(format!("tga-sum-folders-{}", std::process::id()));
+        let left = temp.join(format!("{FOLDER}1"));
+        let held = temp.join(format!("{FOLDER}2"));
+        let other = temp.join("somebody-elses");
+        for d in [&left, &held, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("file0.ogg"), b"x").unwrap();
+        }
+        std::fs::write(left.join(Folder::LOCK), b"").unwrap();
+        let lock = std::os::windows::fs::OpenOptionsExt::share_mode(
+            std::fs::File::options()
+                .create(true)
+                .truncate(true)
+                .write(true),
+            0,
+        )
+        .open(held.join(Folder::LOCK))
+        .unwrap();
+        Folder::clear(&temp);
+        assert!(!left.exists());
+        assert!(held.join("file0.ogg").is_file() && other.join("file0.ogg").is_file());
+        drop(lock);
+        Folder::clear(&temp);
+        assert!(!held.exists());
+
+        let run = Folder::new().unwrap();
+        let path = run.path.clone();
+        assert!(path.is_dir());
+        drop(run);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn what_was_heard_keeps_until_it_is_stitched() {
+        let h = Heard {
+            lines: vec![(0.0, "S1: a \"b\"".into()), (1.5, "c".into())],
+            alt: "a b c".into(),
+        };
+        assert_eq!(Heard::from_json(&h.to_json()), Some(h));
+        assert_eq!(Heard::from_json("plain text"), None);
     }
 
     #[test]

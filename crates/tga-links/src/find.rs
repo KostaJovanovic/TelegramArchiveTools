@@ -57,19 +57,35 @@ fn ends_link(c: char) -> bool {
 /// What is trimmed off a link's end: sentence punctuation and quotes.
 const TRAIL: &str = ".,;:!?…»«“”‘’'\"*_";
 
-/// Query parameters that only say who shared the link or from where.
-const TRACKING: [&str; 21] = [
-    "fbclid", "gclid", "dclid", "igsh", "igshid", "si", "feature", "ref", "ref_src", "ref_url",
-    "s", "t", "share_id", "_r", "smid", "cmpid", "ocid", "usp", "from", "lang", "mibextid",
+/// Query parameters that only say who shared the link or from where, on any
+/// site. A plain word is not one: `viewtopic.php?t=123` and `?t=456` are two
+/// pages, and ReVision's longer list (`t`, `s`, `lang`, `from`, `ref`) made
+/// them one.
+const TRACKING: [&str; 15] = [
+    "fbclid", "gclid", "dclid", "igsh", "igshid", "si", "ref_src", "ref_url", "share_id", "_r",
+    "smid", "cmpid", "ocid", "usp", "mibextid",
 ];
 
-fn tracking(key: &str) -> bool {
+/// … and those that are only that on `host`: who shared a post on X, and the
+/// second a video starts at.
+fn tracking_on(host: &str) -> &'static [&'static str] {
+    if within(host, "x.com") || within(host, "twitter.com") {
+        &["s", "t", "lang", "ref"]
+    } else if within(host, "youtube.com") {
+        &["s", "t", "feature"]
+    } else {
+        &[]
+    }
+}
+
+fn tracking(host: &str, key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     key.starts_with("utm_")
         || (key.starts_with("mc_")
             && key.len() > 3
             && key[3..].chars().all(|c| c.is_ascii_lowercase()))
         || TRACKING.contains(&key.as_str())
+        || tracking_on(host).contains(&key.as_str())
 }
 
 /// Query parameters a site needs to know which page it is.
@@ -92,7 +108,7 @@ pub(crate) fn within(host: &str, domain: &str) -> bool {
 }
 
 /// `www.`, `www2.`, `m.`, `mobile.` and `amp.` off the front.
-fn strip_host(host: &str) -> &str {
+pub(crate) fn strip_host(host: &str) -> &str {
     let (head, rest) = host.split_once('.').unwrap_or((host, ""));
     let www = head
         .strip_prefix("www")
@@ -212,7 +228,7 @@ pub fn clean(url: &str) -> Option<(String, String)> {
         query.clear();
     }
     let keep = kept_query(&host);
-    query.retain(|(k, _)| keep.contains(&k.as_str()) || !tracking(k));
+    query.retain(|(k, _)| keep.contains(&k.as_str()) || !tracking(&host, k));
     query.sort();
     let mut out = Url::parse(&format!("https://{host}")).ok()?;
     out.set_path(&path);
@@ -324,6 +340,28 @@ mod tests {
             want
         );
         assert_eq!(c("https://youtube.com/shorts/abc123"), want);
+    }
+
+    #[test]
+    fn a_page_named_by_its_query_is_not_its_neighbour() {
+        for q in ["t=123", "s=123", "lang=sr", "from=2024", "ref=12"] {
+            let u = format!("https://forum.rs/viewtopic.php?{q}");
+            assert_eq!(c(&format!("{u}&utm_source=x")), u);
+        }
+        // On X and YouTube the same letters only say who shared it, or when
+        // in the video.
+        assert_eq!(
+            c("https://x.com/a/status/1?s=20&t=abc"),
+            "https://x.com/a/status/1"
+        );
+        assert_eq!(
+            c("https://youtu.be/abc123?t=42"),
+            "https://youtube.com/watch?v=abc123"
+        );
+        assert_eq!(
+            c("https://m.youtube.com/watch?v=abc123&t=42s"),
+            "https://youtube.com/watch?v=abc123"
+        );
     }
 
     #[test]

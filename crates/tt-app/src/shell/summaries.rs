@@ -318,6 +318,22 @@ pub(super) enum Mode {
     OneChat,
 }
 
+/// What a worker has sent since the last frame, and whether its channel is
+/// closed: after the ending was applied that is nothing, and without one the
+/// worker panicked and the job would be shown running for good.
+pub(super) fn arrived<T>(events: &Receiver<T>) -> (Vec<T>, bool) {
+    let mut batch = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event) => batch.push(event),
+            Err(e) => return (batch, e == std::sync::mpsc::TryRecvError::Disconnected),
+        }
+    }
+}
+
+/// What is said of a job whose worker ended without saying how.
+pub(super) const DIED: &str = "It stopped unexpectedly";
+
 /// Everything the Summaries view remembers between frames.
 pub(super) struct SummariesState {
     pub(super) mode: Mode,
@@ -364,6 +380,9 @@ pub(super) struct SummariesState {
     /// A look at the port in flight, and when the last one was asked for.
     looking: Option<Receiver<Option<Holder>>>,
     looked: Option<std::time::Instant>,
+    /// `holder` is an answer: a look has come back since the port was last
+    /// ours or in use.
+    port_known: bool,
     /// Stop was pressed once; the second press stops it.
     stop_armed: bool,
     stopping: Option<(Holder, Receiver<Result<(), String>>)>,
@@ -443,6 +462,7 @@ impl Default for SummariesState {
             holder: None,
             looking: None,
             looked: None,
+            port_known: false,
             stop_armed: false,
             stopping: None,
             turns: Vec::new(),
@@ -617,9 +637,8 @@ impl SummariesState {
             // A summary of exactly these options already on disk is shown at
             // once — unless one is being written, which is what is shown.
             if self.job.is_none() {
-                if let Some(home) = self.picked.as_ref().map(|p| p.home.clone()) {
-                    let path = options.path(&home, &chat.topics());
-                    if path.is_file() && self.shown.as_ref() != Some(&path) {
+                if let Some(path) = chat.saved_summary(&options) {
+                    if self.shown.as_ref() != Some(&path) {
                         self.show_file(&path);
                     }
                 }
@@ -644,7 +663,7 @@ impl SummariesState {
         {
             return;
         }
-        self.saved = run::saved(&picked.home);
+        self.saved = run::saved(&picked.home, picked.chat_id);
         self.reading = Some(run::load(
             picked.path.clone(),
             picked.chat_id.map(|id| id.to_string()),
@@ -734,19 +753,28 @@ impl SummariesState {
                     self.status = e;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.reading = None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.reading = None;
+                    self.status = DIED.into();
+                }
             }
         }
         if let Some(asking) = &self.asking {
-            let batch: Vec<Reply> = asking.events.try_iter().collect();
+            let (batch, closed) = arrived(&asking.events);
             for r in batch {
                 self.reply(r);
             }
+            if closed && self.asking.is_some() {
+                self.reply(Reply::Done(Err(DIED.into())));
+            }
         }
         let Some(job) = &self.job else { return };
-        let batch: Vec<Progress> = job.events.try_iter().collect();
+        let (batch, closed) = arrived(&job.events);
         for p in batch {
             self.apply(p);
+        }
+        if closed && self.job.is_some() {
+            self.apply(Progress::Done(Err(DIED.into())));
         }
     }
 
@@ -843,33 +871,13 @@ impl SummariesState {
                             "Saved as {}",
                             f.path.file_name().unwrap_or_default().to_string_lossy()
                         );
-                        if f.summary.failed > 0 {
-                            self.status.push_str(&format!(
-                                " — {} of {} parts got no answer and are missing",
-                                f.summary.failed, f.summary.parts
-                            ));
-                        }
-                        if f.summary.cut {
-                            self.status
-                                .push_str(" — the answer hit its length limit and stops short");
-                        }
-                        if f.unread_photos > 0 {
-                            self.status.push_str(&format!(
-                                " — the text in {} photo{} was not read",
-                                f.unread_photos,
-                                if f.unread_photos == 1 { "" } else { "s" }
-                            ));
-                        }
-                        if f.unheard > 0 {
-                            self.status.push_str(&format!(
-                                " — {} recording{} not written down",
-                                f.unheard,
-                                if f.unheard == 1 { "" } else { "s" }
-                            ));
+                        let parts = (f.summary.failed, f.summary.parts);
+                        for what in run::missing(parts, f.summary.cut, f.unread_photos, f.unheard) {
+                            self.status.push_str(&format!(" — {what}"));
                         }
                         self.shown = Some(f.path);
                         if let Some(p) = &self.picked {
-                            self.saved = run::saved(&p.home);
+                            self.saved = run::saved(&p.home, p.chat_id);
                         }
                     }
                     Err(e) if e == "cancelled" => self.status = "Stopped".into(),
@@ -1016,6 +1024,7 @@ impl Shell {
         let p = self.palette;
         let s = &self.summaries;
         let ready = !s.using_model()
+            && self.summaries_missing().is_none()
             && s.chat.is_some()
             && s.options().is_ok()
             && s.estimate.as_ref().is_some_and(|(_, _, e)| e.messages > 0);
@@ -1073,6 +1082,7 @@ impl Shell {
                         s.stop_armed = false;
                     }
                     s.holder = found;
+                    s.port_known = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => s.looking = None,
@@ -1109,6 +1119,7 @@ impl Shell {
         // The server on the port is ours, or a run is using whatever is.
         if s.keeper.running() || s.using_model() {
             s.holder = None;
+            s.port_known = false;
             return;
         }
         let due = s.looked.is_none_or(|t| t.elapsed() >= LOOK_EVERY);
@@ -1128,10 +1139,42 @@ impl Shell {
         ctx.request_repaint_after(LOOK_EVERY);
     }
 
-    /// Somebody else's server on the port: what it is, what that means for a
-    /// summary, and Stop — pressed twice, because it ends another program's
-    /// process.
+    /// Why no model can answer: none is running, and the models folder has
+    /// none to start. `None` while either is still being looked at, so the
+    /// button does not blink off when the view opens.
+    pub(super) fn summaries_missing(&self) -> Option<&'static str> {
+        let s = &self.summaries;
+        let running =
+            s.keeper.running() || s.holder.as_ref().is_some_and(|h| h.is_llama()) || !s.port_known;
+        let folder = self.settings.summary_models_dir();
+        let found = s.found.as_ref().filter(|f| f.folder == folder)?;
+        if running {
+            return None;
+        }
+        let server = found.server.is_some() || !self.settings.summary_server.is_empty();
+        let model =
+            !found.models.is_empty() || chosen_model(&self.settings, &found.models).is_some();
+        match (server, model) {
+            (true, true) => None,
+            (true, false) => Some("No model in the models folder: see Settings › Summaries."),
+            (false, true) => {
+                Some("No llama-server.exe in the models folder: see Settings › Summaries.")
+            }
+            (false, false) => Some(
+                "No model and no llama-server.exe in the models folder: see Settings › Summaries.",
+            ),
+        }
+    }
+
+    /// What is missing to run a model at all; and somebody else's server on
+    /// the port: what it is, what that means for a summary, and Stop —
+    /// pressed twice, because it ends another program's process.
     pub(super) fn summaries_holder(&mut self, ui: &mut Ui) {
+        if let Some(missing) = self.summaries_missing() {
+            ui.add_space(space::TIGHT);
+            let p = self.palette;
+            block(ui, |ui| ui.label(text(missing, &p)));
+        }
         let Some(h) = self.summaries.holder.clone() else {
             return;
         };
@@ -1720,8 +1763,10 @@ impl Shell {
     /// Clear for a new conversation. Whether a question was sent.
     fn summaries_ask_row(&mut self, ui: &mut Ui) -> bool {
         let p = self.palette;
+        let missing = self.summaries_missing().is_some();
         let s = &mut self.summaries;
-        let ready = s.chat.is_some()
+        let ready = !missing
+            && s.chat.is_some()
             && s.options().is_ok()
             && s.estimate.as_ref().is_some_and(|(_, _, e)| e.messages > 0)
             && !s.using_model();
@@ -1772,7 +1817,10 @@ impl Shell {
     /// here.
     pub(super) fn summaries_cite(&mut self, read: super::analysis::Read, id: i64) {
         let db = tgx_viewer::data::Database::from(read);
-        if self.viewer.is_open(&db.path, db.chat_id) {
+        // Open is not read: still loading, or last read before this message
+        // was synced, it has nothing to select and is read again, to open at it.
+        if self.viewer.is_open(&db.path, db.chat_id) && self.viewer.index.contains_key(&id) {
+            self.viewer.showing_found = false;
             self.viewer_select(id, true);
         } else {
             self.viewer_open(db, Some(id));
@@ -2350,6 +2398,70 @@ mod tests {
         assert!(s.status.contains("the text in 1 photo was not read"));
         assert!(s.status.contains("2 recordings not written down"));
         assert_eq!(s.shown, Some(PathBuf::from("2025-01-01_short_sr.md")));
+    }
+
+    /// With nothing installed Summarise is off and says why; a server already
+    /// running, or not yet looked for, is never in its way.
+    #[test]
+    fn a_missing_model_is_said_unless_a_server_is_running() {
+        let mut s = Shell::headless();
+        let folder = s.settings.summary_models_dir();
+        let found = |models: &[&str], server: Option<&str>| {
+            Some(Found {
+                folder: folder.clone(),
+                at: std::time::Instant::now(),
+                models: models.iter().map(PathBuf::from).collect(),
+                server: server.map(PathBuf::from),
+            })
+        };
+        assert_eq!(s.summaries_missing(), None, "nothing looked at yet");
+        s.summaries.found = found(&[], None);
+        assert_eq!(s.summaries_missing(), None, "the port not looked at yet");
+        s.summaries.port_known = true;
+        assert!(s.summaries_missing().unwrap().starts_with("No model and"));
+        s.summaries.found = found(&[], Some("llama-server.exe"));
+        assert!(s.summaries_missing().unwrap().starts_with("No model in"));
+        s.summaries.found = found(&["gemma.gguf"], None);
+        assert!(s
+            .summaries_missing()
+            .unwrap()
+            .starts_with("No llama-server"));
+        s.settings.summary_server = "D:\\llama-server.exe".into();
+        assert_eq!(s.summaries_missing(), None, "one is named in Settings");
+
+        s.settings.summary_server.clear();
+        let on_the_port = |exe: &str| {
+            Some(Holder {
+                pid: 1,
+                exe: PathBuf::from(exe),
+                model: "gemma".into(),
+                ready: true,
+            })
+        };
+        s.summaries.holder = on_the_port("D:\\llama-server.exe");
+        assert_eq!(s.summaries_missing(), None);
+        s.summaries.holder = on_the_port("D:\\other.exe");
+        assert!(s.summaries_missing().is_some(), "no model server");
+    }
+
+    /// A citation into the chat already open: still loading, or read before
+    /// the message was synced, it is read again and opens at the message.
+    #[test]
+    fn a_citation_not_yet_read_opens_the_database_at_it() {
+        let read = super::super::analysis::Read {
+            path: std::env::temp_dir().join("tt-summaries-test-none.sqlite"),
+            chat_id: 7,
+            title: "Dev".into(),
+        };
+        let mut s = Shell::headless();
+        s.summaries_cite(read.clone(), 18);
+        s.summaries_cite(read.clone(), 19);
+        assert_eq!(s.viewer.select_after_load, Some(19), "while loading");
+        s.viewer.loading = false;
+        s.viewer.select_after_load = None;
+        s.summaries_cite(read, 20);
+        assert!(s.viewer.loading);
+        assert_eq!(s.viewer.select_after_load, Some(20));
     }
 
     #[test]

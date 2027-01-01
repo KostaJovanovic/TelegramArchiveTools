@@ -100,11 +100,14 @@ What changed from the plan below while building it:
     article, because no export here carries Telegram's preview text.
   - **Added, not in ReVision:** nothing on this machine's network is fetched.
     Every hop, redirects included, is resolved first and refused if an
-    address is loopback, private, link-local or CGNAT: a message can link
-    `http://127.0.0.1:8080`, which is the model server.
+    address is loopback, private, link-local or CGNAT (an IPv6 address that
+    wraps one included): a message can link `http://127.0.0.1:8080`, which is
+    the model server. The connection goes to the addresses that were checked,
+    never to a second lookup, and the kinds never fetched are checked at
+    every hop too, since a short link can lead to an invite.
   - **In the line:** `[linked page "title" (site, published day): text]`, the
-    text cut at 20,000 characters (ReVision's `TEXT_CAP`). `prompt::VERSION` 6
-    for the sentence explaining it.
+    text cut at 20,000 characters (ReVision's `TEXT_CAP`), which the pages of
+    one message share. `prompt::VERSION` 6 for the sentence explaining it.
   - **Switch:** Settings › Summaries › Read linked pages (`summary_links`,
     **off** by default); `summarise --links` on the command line. A question
     uses the pages a summary fetched and fetches none.
@@ -194,7 +197,9 @@ What changed from the plan below while building it:
   starts with `story`, kept as a note of weight `story` (no ids, dated at the
   part's first day) so the cache, the merge and questions carry it unchanged.
   The merge never sees the stories; they go back in by day ahead of that day's
-  notes. The final prompt tells the summary as the stories do and cites only
+  notes. They take at most half the room of the final call (`STORIES_SHARE`):
+  over that, some are left out evenly across the range, and the status says so,
+  because a month's stories once left no room for the facts. The final prompt tells the summary as the stories do and cites only
   from the notes. Citations stay: Gemma still errs, and the source is how
   that is caught. `prompt::VERSION` 7. Not measured; judged on real chats.
 - **A sweep on ЦМШ's last 12 hours (2026-11-26, the account holder's
@@ -329,7 +334,10 @@ What changed from the plan below while building it:
   - **Speech is an extra, like the photos**: a Whisper that dies or will
     not start keeps what it heard and the summary goes on; a stitching
     error keeps the plain transcript. The runners start isolated (`-I -X
-    utf8`). Speaker marks checked on two senders' voice messages joined
+    utf8`). Every wait has a limit (10 minutes to load, 60 a recording) and
+    answers Stop; one recording is in memory at a time and each transcript is
+    kept as it is heard; what a killed run left in the temp folder is cleared
+    by the next. Speaker marks checked on two senders' voice messages joined
     into one file: `S1` at 0 s, `S2` at 29.1 s (the join at 29.4 s).
 - **ReVision's server is reported, and can be stopped (2026-10-15, the
   account holder's ask).** While the view is open and nothing of ours is on
@@ -370,8 +378,11 @@ view now opens on **Catch up**, and the single-chat form is its second page,
   A clock time would lose what a late sync brings in. An edit is not news:
   a message belongs to the update that first stored it. A chat never caught up
   starts at the last `FIRST_DAYS` (3) days. A run still going is left out.
-- **Only a saved summary moves the bookmark**; a chat that failed is read
-  again next time. "Nothing new" moves it too: the updates were read.
+- **Only a saved, whole summary moves the bookmark**; a chat that failed, or
+  whose summary lacks a part the model never answered for, is read again next
+  time. "Nothing new" moves it too: the updates were read. What a summary
+  lacks — parts, an ending, photos, recordings — is said under its card in
+  One chat's words (`summary::missing`), and kept in the record.
 - **One shape for every chat: `Length::Brief`** — one bold line with the
   gist, then 2–6 cited bullets, most important first. *Forums* is one switch
   for the run: *Whole chat* or *Topic by topic* (`catchup_by_topic`), a
@@ -402,7 +413,8 @@ view now opens on **Catch up**, and the single-chat form is its second page,
   Today opens on it). On Catch up it decides what is **read**, not which
   chats: every chat has a last 24 hours, so "every chat with news" still
   means news since the last catch-up (`News::fresh`), and a saved 24-hour
-  brief moves the bookmark like any other. A card remembers its hours
+  brief moves the bookmark when those hours hold everything added since it:
+  older days nobody has read stay news. A card remembers its hours
   (`Card::after`), so *Ask about these days* opens One chat on 24 h.
 - **Where the span counts from is a tick box**, under the Days row of both
   pages: *From each chat's last message, not from now* (`summary_from_last`,
@@ -411,10 +423,11 @@ view now opens on **Catch up**, and the single-chat form is its second page,
   last message, Catch up counted 3 and 7 days from today. Now *24 h* and *N
   days* both follow the box on both pages; *Since last* and *Dates* ignore it
   and grey it out. Ticked, Catch up picks chats by news since the last
-  catch-up (as for *Since last*) and moves the bookmark when it saves; a chat
-  never caught up is picked if its own span has anything. Unticked, the span
-  is the calendar's (`summary::clock_hours`, `Days::window(today)`): chats are
-  picked by whether they said anything in it, and the bookmark stays put.
+  catch-up (as for *Since last*) and, when it saves, moves the bookmark if the
+  span holds everything added since it; a chat never caught up is picked if
+  its own span has anything. Unticked, the span is the calendar's
+  (`summary::clock_hours`, `Days::window(today)`): chats are picked by whether
+  they said anything in it, and the bookmark stays put.
 
 ## Decided (2026-10-14)
 
@@ -451,6 +464,10 @@ view now opens on **Catch up**, and the single-chat form is its second page,
 - Text streams in as the final call writes it. A citation `[#id]` opens the
   Viewer on that message (`viewer_open(db, Some(id))`); ids outside the range are
   dropped before display.
+- Two databases loose in one folder share its `analysis`, so there a summary's
+  name ends in its chat's id (`…_chat-<id>.md`, `Chat::summary_path`). One
+  saved before that under the plain name is still found, by the chat its
+  header names.
 - **Save** writes `<chat folder>\analysis\summaries\<from>_<to>_<mode>.md`, with a
   header: chat, range, scope, length, language, model file, message count, when
   written. Opening a range already saved shows it at once, with **Redo**.
@@ -525,7 +542,11 @@ On Summarise:
 | healthy, serving something else (e.g. another program's OCR model) | say which, do nothing |
 | nothing | start ours (`CREATE_NO_WINDOW`, absolute path, output to `llama-server.log` beside `tgx.log`), wait for `/health` with a timeout, show "Starting Gemma…" |
 
-Ours stops after the idle time and when the window closes. Gemma takes 15.1 GB
+With nothing on the port and no model or no `llama-server.exe` to start, the
+buttons are off and a line says which is missing.
+
+Ours stops after the idle time, when the port in Settings changes, and when the
+program ends, however it ends (a Windows job object holds it). Gemma takes 15.1 GB
 of the 16 GB card; desktop apps holding GPU memory push it to RAM and make it
 ~2.5× slower. The status line shows tokens/s so that is visible, and the view
 says to close apps rather than changing the context size.

@@ -133,6 +133,16 @@ impl<T> Waking<T> {
     }
 }
 
+/// A worker that ends without a last word — a panic — closes the channel, and
+/// the window has to be woken to see that it did. The sender goes first, or
+/// the frame would find the channel still open.
+impl<T> Drop for Waking<T> {
+    fn drop(&mut self) {
+        self.tx = channel().0;
+        (self.wake)();
+    }
+}
+
 /// The most reports written at once.
 ///
 /// **A report is one core's work and most of a second of memory per 60,000
@@ -340,6 +350,25 @@ mod tests {
                 reported: None,
                 bytes: 0,
             })
+    }
+
+    /// A worker that ends without a word wakes the window, which then finds
+    /// the channel closed.
+    #[test]
+    fn a_sender_dropped_closes_the_channel_before_it_wakes() {
+        let (tx, rx) = channel::<()>();
+        let (seen, closed) = channel();
+        let rx = std::sync::Mutex::new(rx);
+        drop(Waking {
+            tx,
+            wake: Arc::new(move || {
+                let _ = seen.send(rx.lock().unwrap().try_recv());
+            }),
+        });
+        assert_eq!(
+            closed.recv(),
+            Ok(Err(std::sync::mpsc::TryRecvError::Disconnected))
+        );
     }
 
     #[test]

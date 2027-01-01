@@ -14,7 +14,9 @@
 //! settings: `llama-server.exe` by absolute path (a bare name would let a
 //! planted exe beside ours run with the user's rights), no console window,
 //! its output to a log file. The [`Keeper`] holds the child, and the window
-//! stops it after it has been idle a while and when it closes.
+//! stops it after it has been idle a while and when it closes. However this
+//! program ends, Windows ends the child with it (`end_with_us`): 15 GB of
+//! the card were otherwise held by a server nobody was left to stop.
 //!
 //! **Loopback, whatever the options say.** `--host`, `--port` and the model
 //! flags in the extra options are dropped and set here, so no setting can put
@@ -235,12 +237,70 @@ pub fn is_gemma(model: &str) -> bool {
     model.to_lowercase().contains("gemma")
 }
 
-/// The server this process started, if it did, the model it loaded, and when
-/// it was last used.
+/// A Windows job object that ends every process in it once its last handle is
+/// closed — which the system does for a program that has ended, however it
+/// ended.
+#[cfg(windows)]
+struct EndsWith(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl EndsWith {
+    fn new() -> Option<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        // SAFETY: no name and default security; the handle, checked, is
+        // owned from here on, and the limits are a plain struct that lives
+        // across the call.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let job = OwnedHandle::from_raw_handle(job);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            );
+            (set != 0).then_some(EndsWith(job))
+        }
+    }
+
+    fn take(&self, child: &Child) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: both handles are open and owned by the two arguments.
+        unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) != 0 }
+    }
+}
+
+/// Have Windows end `child`, a server this process started, when this process
+/// ends. Where that cannot be had the child is only stopped as before, by the
+/// [`Keeper`].
+fn end_with_us(child: &Child) {
+    #[cfg(windows)]
+    {
+        static OURS: std::sync::OnceLock<Option<EndsWith>> = std::sync::OnceLock::new();
+        if let Some(job) = OURS.get_or_init(EndsWith::new) {
+            job.take(child);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+}
+
+/// The server this process started, if it did, the model it loaded and the
+/// port it serves on, and when it was last used.
 #[derive(Debug, Default)]
 pub struct Keeper {
     child: Mutex<Option<Child>>,
-    model: Mutex<Option<PathBuf>>,
+    loaded: Mutex<Option<(PathBuf, u16)>>,
     used: Mutex<Option<Instant>>,
 }
 
@@ -255,8 +315,10 @@ impl Keeper {
     ///
     /// **The card holds one model at a time**, so a server this process
     /// started with the other model is stopped first: the OCR makes way for
-    /// Gemma and Gemma for the OCR. Somebody else's server is never stopped;
-    /// if it has the wrong model, that is an error naming it.
+    /// Gemma and Gemma for the OCR — and so is one on another port than
+    /// `client`'s, which the settings have moved away from and nothing would
+    /// stop again. Somebody else's server is never stopped; if it has the
+    /// wrong model, that is an error naming it.
     pub fn ensure(
         &self,
         client: &Client,
@@ -266,9 +328,12 @@ impl Keeper {
         say: &mut dyn FnMut(String),
     ) -> Result<Props, Error> {
         let port = client.port();
-        if let Some(launch) = launch {
-            let ours = self.model.lock().unwrap().clone();
-            if self.running() && ours.is_some_and(|m| m != launch.model) {
+        let ours = self.loaded.lock().unwrap().clone();
+        if let Some((model, at)) = ours.filter(|_| self.running()) {
+            if at != port {
+                say(format!("Unloading the model server on port {at}"));
+                self.stop();
+            } else if launch.is_some_and(|l| l.model != model) {
                 say(format!(
                     "Unloading the model server to load {}",
                     want.name()
@@ -375,8 +440,9 @@ impl Keeper {
             .unwrap_or_default();
         say(format!("Starting {model} on 127.0.0.1:{}", client.port()));
         let child = command.spawn()?;
+        end_with_us(&child);
         *self.child.lock().unwrap() = Some(child);
-        *self.model.lock().unwrap() = Some(launch.model.clone());
+        *self.loaded.lock().unwrap() = Some((launch.model.clone(), client.port()));
         let waited = self.wait(client, cancel, Some(&launch.log));
         if waited.is_err() {
             // Half-loaded is no use to anybody, and it holds the card.
@@ -430,6 +496,11 @@ impl Keeper {
             }
             None => false,
         }
+    }
+
+    /// Whether it is, and serves on `port`.
+    pub fn running_on(&self, port: u16) -> bool {
+        self.running() && matches!(*self.loaded.lock().unwrap(), Some((_, at)) if at == port)
     }
 
     /// The server was just used: the idle clock starts again.
@@ -561,6 +632,59 @@ mod tests {
         assert!(!k.running());
         assert_eq!(k.idle(), None);
         k.stop();
+    }
+
+    /// A stand-in for a server: a program that only waits.
+    #[cfg(windows)]
+    fn waiting() -> Child {
+        Command::new(r"C:\Windows\System32\PING.EXE")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_server_left_on_another_port_is_stopped_and_one_on_this_port_is_not() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let never = AtomicBool::new(false);
+        let k = Keeper::new();
+        let ours = |at: u16| {
+            *k.child.lock().unwrap() = Some(waiting());
+            *k.loaded.lock().unwrap() = Some((PathBuf::from("gemma.gguf"), at));
+        };
+        let ensure = || {
+            let out = k.ensure(&Client::new(port), None, Want::Gemma, &never, &mut |_| {});
+            assert!(matches!(out, Err(Error::NoServer(_))), "{out:?}");
+        };
+        ours(port);
+        ensure();
+        assert!(k.running_on(port));
+        k.stop();
+        ours(port.wrapping_add(1));
+        assert!(k.running() && !k.running_on(port));
+        ensure();
+        assert!(!k.running(), "the one the settings moved away from");
+    }
+
+    /// What the system does to a server when this program ends without
+    /// stopping it: the job's last handle is closed.
+    #[cfg(windows)]
+    #[test]
+    fn a_started_server_ends_when_its_job_is_closed() {
+        let job = EndsWith::new().unwrap();
+        let mut child = waiting();
+        assert!(job.take(&child));
+        assert!(child.try_wait().unwrap().is_none());
+        drop(job);
+        let until = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

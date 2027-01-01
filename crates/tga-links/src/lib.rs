@@ -100,7 +100,7 @@ impl Card {
 
 /// The cards kept between runs, one file per chat: a link is fetched once.
 pub struct Pages {
-    path: Option<PathBuf>,
+    path: PathBuf,
     map: BTreeMap<String, Card>,
 }
 
@@ -112,16 +112,8 @@ impl Pages {
             .and_then(|t| serde_json::from_str::<BTreeMap<String, Card>>(&t).ok())
             .unwrap_or_default();
         Pages {
-            path: Some(path.to_path_buf()),
+            path: path.to_path_buf(),
             map,
-        }
-    }
-
-    /// Keep nothing.
-    pub fn none() -> Pages {
-        Pages {
-            path: None,
-            map: BTreeMap::new(),
         }
     }
 
@@ -148,7 +140,7 @@ impl Pages {
     /// the old one. A cache that cannot be written is a slower next run,
     /// not a failure of this one.
     pub fn save(&self) {
-        let Some(path) = &self.path else { return };
+        let path = &self.path;
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }

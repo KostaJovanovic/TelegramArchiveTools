@@ -330,11 +330,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
     }
 
     if digest {
-        let target = home.unwrap_or(folder).join("analysis");
+        let home = home.unwrap_or(folder);
         let stored = database.as_deref().and_then(|db| Stored::open(db, &export));
         let rows = digest_rows(&export, &people, stored.as_ref());
-        println!("  {}", tga_notes::write_digest(&rows, &target)?.display());
-        println!("  {}", tga_notes::write_brief(&target)?.display());
+        for path in write_digest(&rows, &home, database.as_deref(), &export)? {
+            println!("  {}", path.display());
+        }
     }
 
     if let Some(parent) = out.parent() {
@@ -612,6 +613,46 @@ fn attachment(
     })
 }
 
+/// Write an export's digest and its `EVENTS.md` into `analysis` in `home`, for
+/// the command line and the window alike.
+///
+/// **A database that shares its folder with another gets a folder of its own
+/// there**, `chat-<id>`: the two chats' digests had one name, and the last
+/// one written was both. The notes stay where they are read from, which the
+/// two chats share, so that `EVENTS.md` points there.
+pub(crate) fn write_digest(
+    rows: &[tga_notes::Row],
+    home: &Path,
+    db: Option<&Path>,
+    export: &tga_read::Export,
+) -> std::io::Result<[PathBuf; 2]> {
+    let analysis = home.join("analysis");
+    let chat = db
+        .filter(|db| crate::summary::shares_its_folder(db))
+        .and_then(|_| export.topics.iter().find_map(|t| t.chat_id));
+    let Some(id) = chat else {
+        return Ok([
+            tga_notes::write_digest(rows, &analysis)?,
+            tga_notes::write_brief(&analysis)?,
+        ]);
+    };
+    let dir = analysis.join(format!("chat-{id}"));
+    let digest = tga_notes::write_digest(rows, &dir)?;
+    let brief = dir.join("EVENTS.md");
+    std::fs::write(&brief, tga_notes::BRIEF.replace(BESIDE, ABOVE))?;
+    Ok([digest, brief])
+}
+
+/// Where `EVENTS.md` says the notes go …
+const BESIDE: &str = "Read it and write `events.json` beside it.";
+
+/// … and where they go when the digest is in a folder of its own.
+const ABOVE: &str = "\
+Read it and write `events.json` in the folder above this one (`analysis`), or,
+if the folder that holds `analysis` already has an `events.json`, in that one.
+Other chats share that file: **add your events to the ones already there, and
+never replace the file.**";
+
 /// A database export's files: which stored blob each message's document is.
 ///
 /// Read whole when the digest is written — one row per message carrying
@@ -756,8 +797,80 @@ mod tests {
         run(args).expect("analysed");
 
         assert!(home.join("analysis").join("digest.jsonl").is_file());
+        // Alone in its folder: the instructions as they always were.
+        assert_eq!(
+            std::fs::read_to_string(home.join("analysis").join("EVENTS.md")).unwrap(),
+            tga_notes::BRIEF
+        );
         let report = std::fs::read_to_string(home.join("Dev report.html")).unwrap();
         assert!(report.contains("Sastanak odbora"), "the notes beside it");
+
+        // A second database loose beside it: each digest has its own place,
+        // from the command line and the window alike. What was there stays.
+        let other = home.join("Ops.sqlite");
+        one_message(&other, 5151, "Ops", "dobro jutro");
+        let analysis = home.join("analysis");
+        let before = std::fs::read(analysis.join("digest.jsonl")).unwrap();
+        let args = [
+            db.to_string_lossy().as_ref(),
+            "--digest",
+            "--quiet",
+            "--no-fonts",
+        ]
+        .map(String::from)
+        .to_vec();
+        run(args).expect("analysed");
+        let target = crate::refresh::target_for(&other).unwrap();
+        let options = tga_report::Options {
+            embed_fonts: false,
+            ..Default::default()
+        };
+        let done = crate::refresh::one(&target, true, false, &options, None).unwrap();
+        assert_eq!(done.warning, None);
+        assert_eq!(
+            done.out,
+            home.join("Ops report.html"),
+            "reports do not move"
+        );
+        assert_eq!(
+            std::fs::read(analysis.join("digest.jsonl")).unwrap(),
+            before
+        );
+        for (id, says, not) in [
+            (CHAT, "dobar dan", "dobro jutro"),
+            (5151, "dobro jutro", "dobar dan"),
+        ] {
+            let dir = analysis.join(format!("chat-{id}"));
+            let digest = std::fs::read_to_string(dir.join("digest.jsonl")).unwrap();
+            assert!(digest.contains(says) && !digest.contains(not), "{digest}");
+            let brief = std::fs::read_to_string(dir.join("EVENTS.md")).unwrap();
+            assert!(brief.contains(ABOVE) && !brief.contains(BESIDE));
+        }
+        // Where the instructions send the notes is where they are read.
+        std::fs::rename(home.join("events.json"), analysis.join("events.json")).unwrap();
+        assert_eq!(tga_notes::load(&home).events.len(), 1);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A database of one message.
+    fn one_message(db: &Path, chat: i64, title: &str, text: &str) {
+        let m = serde_json::json!({
+            "id": 1, "type": "message", "date": "2026-07-16T10:00:00",
+            "date_unixtime": "1784196000", "from": "Ana", "from_id": "user1", "text": text,
+        });
+        let head = serde_json::json!({});
+        let (m, head) = (m.as_object().unwrap(), head.as_object().unwrap());
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let store = tgx_archive::Store::open(db).await.unwrap();
+                store
+                    .upsert_chat(chat, title, "private_group", 0)
+                    .await
+                    .unwrap();
+                store.upsert_topic(chat, 0, title, head, 0).await.unwrap();
+                store.merge(chat, 1, Some(0), m, 0).await.unwrap();
+            });
     }
 }

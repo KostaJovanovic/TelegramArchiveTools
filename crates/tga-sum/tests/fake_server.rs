@@ -37,6 +37,8 @@ struct Script {
     /// A streamed answer also cites the message after the first id it was
     /// sent: in the range, but in no note.
     beside: AtomicBool,
+    /// A notes answer opens with a story this many characters long.
+    story: AtomicUsize,
     /// Every chat request, as sent.
     seen: Mutex<Vec<Value>>,
 }
@@ -185,10 +187,14 @@ fn serve(conn: TcpStream, s: &Script) {
                 } else if s.empty_notes.load(Ordering::SeqCst) {
                     json!({"notes": []}).to_string()
                 } else {
-                    json!({"notes": [{"day": "2024-12-02", "weight": "major",
+                    let mut v = json!({"notes": [{"day": "2024-12-02", "weight": "major",
                                       "what": "Something was decided.",
-                                      "ids": [ids[0], STRANGER]}]})
-                    .to_string()
+                                      "ids": [ids[0], STRANGER]}]});
+                    let story = s.story.load(Ordering::SeqCst);
+                    if story > 0 {
+                        v["story"] = json!("s".repeat(story));
+                    }
+                    v.to_string()
                 };
                 plain(
                     &mut out,
@@ -416,6 +422,45 @@ fn a_range_that_does_not_fit_goes_through_notes_and_the_cache_saves_a_rerun() {
         .iter()
         .all(|e| !matches!(e, Event::Part { cached: false, .. })));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A range of hundreds of parts, each with a story: whatever is left out,
+/// the final call fits the context and still has facts to cite.
+#[test]
+fn hundreds_of_stories_leave_room_for_the_facts() {
+    let fake = Fake::start(6_000);
+    fake.script.story.store(600, Ordering::SeqCst);
+    let mut rows = chat(31, 30);
+    for r in &mut rows {
+        r.text = format!("PRIVATE-TEXT {}", "x".repeat(1_400));
+    }
+    let topics = topics();
+    let req = request(&rows, &topics, Length::Detailed, false);
+    let (out, events) = run(&fake, &req, &Cache::none());
+    let s = out.unwrap();
+    assert!(s.parts > 200, "{} parts", s.parts);
+    assert!(s.sections[0].text.contains("[#1"), "{}", s.sections[0].text);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::Say(s) if s.contains("stories do not fit: kept"))));
+
+    let calls = fake.chats();
+    let last = calls.last().unwrap();
+    let content = |at: usize| last["messages"][at]["content"].as_str().unwrap();
+    let size = (content(0).len() + content(1).len()).div_ceil(4);
+    let answer = last["max_tokens"].as_u64().unwrap() as usize;
+    assert!(size + answer <= 6_000, "{size} + {answer}");
+    let count = |weight: &str| content(1).matches(weight).count();
+    assert!(count("[story]") > 0 && count("[major]") > 0);
+
+    // A question about the same days rests on the same notes; its prompt and
+    // the conversation need a bigger context.
+    let fake = Fake::start(12_000);
+    fake.script.story.store(600, Ordering::SeqCst);
+    let never = AtomicBool::new(false);
+    let g = ground(&fake.client(), &req, &Cache::none(), &never, &mut |_| {});
+    let g = g.unwrap();
+    assert!(g.notes && g.listed.iter().any(|n| !n.ids.is_empty()));
 }
 
 #[test]
@@ -988,6 +1033,9 @@ fn a_question_over_notes_reads_the_messages_behind_the_notes_it_picks() {
 fn a_question_whose_pick_finds_nothing_is_answered_from_every_note() {
     let fake = Fake::start(12_000);
     fake.script.pick_none.store(true, Ordering::SeqCst);
+    // It also cites the message beside the first note's: in the range, but
+    // in no note.
+    fake.script.beside.store(true, Ordering::SeqCst);
     let rows = chat(20, 40);
     let topics = topics();
     let g = ground_on_notes(&fake, &rows, &topics);
@@ -1002,6 +1050,7 @@ fn a_question_whose_pick_finds_nothing_is_answered_from_every_note() {
     );
     assert!(!system.contains("\n#1001 "), "{system}");
     assert!(a.contains("[#1000]"), "{a}");
+    assert!(!a.contains("#1001"), "{a}");
 }
 
 #[test]
