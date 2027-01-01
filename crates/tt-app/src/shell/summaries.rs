@@ -1776,7 +1776,10 @@ impl Shell {
     /// here.
     pub(super) fn summaries_cite(&mut self, read: super::analysis::Read, id: i64) {
         let db = tgx_viewer::data::Database::from(read);
-        if self.viewer.is_open(&db.path, db.chat_id) {
+        // Open is not read: still loading, or last read before this message
+        // was synced, it has nothing to select and is read again, to open at it.
+        if self.viewer.is_open(&db.path, db.chat_id) && self.viewer.index.contains_key(&id) {
+            self.viewer.showing_found = false;
             self.viewer_select(id, true);
         } else {
             self.viewer_open(db, Some(id));
@@ -2354,6 +2357,26 @@ mod tests {
         assert!(s.status.contains("the text in 1 photo was not read"));
         assert!(s.status.contains("2 recordings not written down"));
         assert_eq!(s.shown, Some(PathBuf::from("2025-01-01_short_sr.md")));
+    }
+
+    /// A citation into the chat already open: still loading, or read before
+    /// the message was synced, it is read again and opens at the message.
+    #[test]
+    fn a_citation_not_yet_read_opens_the_database_at_it() {
+        let read = super::super::analysis::Read {
+            path: std::env::temp_dir().join("tt-summaries-test-none.sqlite"),
+            chat_id: 7,
+            title: "Dev".into(),
+        };
+        let mut s = Shell::headless();
+        s.summaries_cite(read.clone(), 18);
+        s.summaries_cite(read.clone(), 19);
+        assert_eq!(s.viewer.select_after_load, Some(19), "while loading");
+        s.viewer.loading = false;
+        s.viewer.select_after_load = None;
+        s.summaries_cite(read, 20);
+        assert!(s.viewer.loading);
+        assert_eq!(s.viewer.select_after_load, Some(20));
     }
 
     #[test]
