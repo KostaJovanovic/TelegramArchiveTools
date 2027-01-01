@@ -35,9 +35,9 @@ jobs:
       # `--locked` on every cargo step that resolves dependencies. Without it a
       # stale or absent `Cargo.lock` is silently *rewritten* to whatever the
       # registry offers today, so CI would be judging a dependency set no
-      # developer ever built — and `gpui`/`gpui-component` are pinned exactly
-      # (see CLAUDE.md) precisely because a pre-1.0 bump can break the interface
-      # with no code change of ours. With it, an out-of-date lock file fails the
+      # developer ever built — and `libsql` and `winresource` are pinned exactly
+      # (see CLAUDE.md) because a bump can break the build with no code change
+      # of ours. With it, an out-of-date lock file fails the
       # run and says so. `cargo fmt` takes no `--locked`: it resolves nothing.
       - name: Format
         run: cargo fmt --all --check

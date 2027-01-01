@@ -37,11 +37,8 @@ edition = "2021"
 rust-version = "1.97"
 license = "GPL-3.0-or-later"
 
-# Pinned exactly, not by caret. gpui and gpui-component are both pre-1.0 and
-# their READMEs suggest `version = "*"`; taking that advice means a routine
-# `cargo update` can break the interface with no code change of ours. Bump
-# these deliberately, on their own commit, with the parity suite green either
-# side of it.
+# The exact pins (`libsql`, `winresource`) are in the crates that use them; see
+# Dependencies in CLAUDE.md for why, and for how to bump one.
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 # **`preserve_order` is on, and it is on for the analyser too.** The exporter
