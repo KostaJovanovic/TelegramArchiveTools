@@ -26,10 +26,14 @@ const PEOPLE_SHOWN: usize = 25;
 /// How many of a person's favourites are named.
 const TOP: usize = 3;
 
-/// A custom emoji is written as its document id, and a reaction the reader
-/// could not identify as `?`. Neither is anything a reader can look at.
+/// A custom emoji is written as its document id, or by Desktop as the path of
+/// its sticker file (or `(File …)` when that was not saved), and a reaction the
+/// reader could not identify as `?`. None is anything a reader can look at.
 fn is_custom(emoji: &str) -> bool {
-    emoji == "?" || (!emoji.is_empty() && emoji.bytes().all(|b| b.is_ascii_digit()))
+    emoji == "?"
+        || emoji.contains('/')
+        || emoji.starts_with("(File ")
+        || (!emoji.is_empty() && emoji.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub fn compute(export: &Export, people: &People) -> Reactions {
@@ -218,6 +222,10 @@ mod tests {
     fn a_custom_emoji_is_pooled_and_a_real_one_is_not() {
         assert!(is_custom("5368324170671202286"));
         assert!(is_custom("?"));
+        assert!(is_custom("chats/chat_1/stickers/sticker (55).webp"));
+        assert!(is_custom(
+            "(File not included. Change data exporting settings to download.)"
+        ));
         assert!(!is_custom("\u{2764}"));
         assert!(!is_custom(""));
     }

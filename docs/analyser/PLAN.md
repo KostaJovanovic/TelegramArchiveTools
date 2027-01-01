@@ -351,7 +351,8 @@ The rules that change what they say:
   A private chat gets no top-three share and no table of who led.
 - **What a person gave in reactions is a floor.** Only reactors Telegram
   named are countable; the method states how many of the total that is.
-  Custom emoji are pooled as one entry, their ids meaning nothing to a reader.
+  Custom emoji are pooled as one entry, their ids (ours) and sticker paths
+  (Desktop's) meaning nothing to a reader.
 - **Distinctive, not frequent.** Words are scored with the log-odds ratio
   with an informative Dirichlet prior (Monroe, Colaresi and Quinn 2008),
   the archive itself as the prior at a weight of 10,000 pseudo-uses, as a
