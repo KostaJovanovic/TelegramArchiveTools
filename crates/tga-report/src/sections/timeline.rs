@@ -122,7 +122,7 @@ pub fn timeline(stats: &Stats, notes: &Notes, names: &Names) -> String {
                     .collect();
                 format!(
                     "<p class=\"cite\">{count} message{} cited &#183; {}{}</p>",
-                    plural(count as i64, "", "s"),
+                    plural(count as i64),
                     esc(&ids.join(", ")),
                     if count > 8 { "&#8230;" } else { "" }
                 )
@@ -349,7 +349,7 @@ fn who_line(who: &[String], names: &Names) -> String {
     } else {
         format!(
             " <em>{missing} name{} match{} nobody in this export</em>",
-            plural(missing as i64, "", "s"),
+            plural(missing as i64),
             if missing == 1 { "es" } else { "" }
         )
     };

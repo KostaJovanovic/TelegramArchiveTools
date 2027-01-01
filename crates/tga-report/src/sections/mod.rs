@@ -349,10 +349,8 @@ fn data_view(label: &str, table: &str) -> String {
     )
 }
 
-fn plural(count: i64, singular: &str, plural: &str) -> &'static str {
-    // Returns one of two `'static` words rather than a formatted string,
-    // because every call site is inside a `format!` already.
-    let _ = (singular, plural);
+/// The `s` a counted word takes, for a call site inside a `format!`.
+fn plural(count: i64) -> &'static str {
     if count == 1 {
         ""
     } else {

@@ -16,7 +16,7 @@ use tga_read::Export;
 use tga_stats::{Activity, Busiest, Count, Gap, Sparse};
 
 use crate::identity::People;
-use crate::util::round1;
+use crate::util::{month_axis, round1, MonthIndex};
 
 pub fn compute(export: &Export, people: &People) -> Activity {
     let msgs: Vec<_> = export.said().collect();
@@ -27,6 +27,9 @@ pub fn compute(export: &Export, people: &People) -> Activity {
         };
     }
 
+    let months = month_axis(&msgs);
+    let month_index = MonthIndex::new(&months);
+    let mut per_month = vec![0i64; months.len()];
     let mut per_day: HashMap<NaiveDate, i64> = HashMap::new();
     let mut per_hour = [0i64; 24];
     let mut per_weekday = [0i64; 7];
@@ -39,6 +42,9 @@ pub fn compute(export: &Export, people: &People) -> Activity {
         let hour = msg.when.hour() as usize;
         let weekday = msg.when.weekday().num_days_from_monday() as usize;
         *per_day.entry(day).or_default() += 1;
+        if let Some(month) = month_index.of(&msg.when) {
+            per_month[month] += 1;
+        }
         per_hour[hour] += 1;
         per_weekday[weekday] += 1;
         hour_weekday[weekday][hour] += 1;
@@ -106,15 +112,6 @@ pub fn compute(export: &Export, people: &People) -> Activity {
         .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
         .expect("non-empty");
 
-    let mut per_month: HashMap<String, i64> = HashMap::new();
-    for (day, count) in &days {
-        *per_month
-            .entry(format!("{:04}-{:02}", day.year(), day.month()))
-            .or_default() += count;
-    }
-    let mut per_month: Vec<(String, i64)> = per_month.into_iter().collect();
-    per_month.sort();
-
     let sparse = |counts: &HashMap<NaiveDate, i64>| -> Sparse {
         counts
             .iter()
@@ -137,8 +134,9 @@ pub fn compute(export: &Export, people: &People) -> Activity {
             .iter()
             .map(|(d, n)| Count::new(d.to_string(), *n))
             .collect(),
-        per_month: per_month
+        per_month: months
             .into_iter()
+            .zip(per_month)
             .map(|(m, n)| Count::new(m, n))
             .collect(),
         per_hour,

@@ -50,11 +50,6 @@ impl Source {
             Source::Posted => "posted",
         }
     }
-
-    /// Whether this rung involved a guess the reader should discount.
-    pub fn is_guess(self) -> bool {
-        matches!(self, Source::FilenameYearGuessed | Source::Posted)
-    }
 }
 
 /// What a document says about its own date.
@@ -414,7 +409,6 @@ mod tests {
             let got = infer(name, "", posted);
             assert_eq!(got.best, Some(want), "{name}");
             assert_eq!(got.src, Source::Filename, "{name}");
-            assert!(!got.src.is_guess(), "{name}");
         }
     }
 
@@ -452,7 +446,6 @@ mod tests {
         );
         assert_eq!(got.best, Some(on(2026, 6, 15)));
         assert_eq!(got.src, Source::FilenameYearGuessed);
-        assert!(got.src.is_guess());
     }
 
     #[test]
@@ -541,7 +534,6 @@ mod tests {
         );
         assert_eq!(got.best, Some(on(2026, 6, 20)));
         assert_eq!(got.src, Source::Posted);
-        assert!(got.src.is_guess());
     }
 
     #[test]
@@ -564,7 +556,6 @@ mod tests {
         // lands on the guessed rung rather than on 2099.
         let got = infer("plan-01.01.2099.docx", "", on(2026, 6, 20));
         assert_ne!(got.best, Some(on(2099, 1, 1)));
-        assert!(got.src.is_guess());
     }
 
     #[test]

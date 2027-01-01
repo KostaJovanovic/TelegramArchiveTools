@@ -45,7 +45,7 @@ pub fn polls(stats: &Stats) -> String {
             .map(|c| c.label.chars().skip(2).collect())
             .collect();
         let values: Vec<i64> = p.per_month.iter().map(|c| c.n).collect();
-        let shown = |n: i64| format!("{} poll{}", thousands(n), plural(n, "", "s"));
+        let shown = |n: i64| format!("{} poll{}", thousands(n), plural(n));
         let busiest = argmax(&values);
         panel(
             "Polls each month",

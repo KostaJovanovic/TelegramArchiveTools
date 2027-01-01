@@ -17,14 +17,14 @@ pub fn voice(stats: &Stats) -> String {
     let seconds = v.voice_seconds + v.video_seconds;
 
     let what = match (v.voice_notes, v.video_notes) {
-        (n, 0) => format!("{} voice note{}", thousands(n), plural(n, "", "s")),
-        (0, m) => format!("{} round video{}", thousands(m), plural(m, "", "s")),
+        (n, 0) => format!("{} voice note{}", thousands(n), plural(n)),
+        (0, m) => format!("{} round video{}", thousands(m), plural(m)),
         (n, m) => format!(
             "{} voice note{} and {} round video{}",
             thousands(n),
-            plural(n, "", "s"),
+            plural(n),
             thousands(m),
-            plural(m, "", "s")
+            plural(m)
         ),
     };
     let lead = v
@@ -46,7 +46,7 @@ pub fn voice(stats: &Stats) -> String {
         format!(
             " {} note{} carried no length and add no time.",
             thousands(v.undated),
-            plural(v.undated, "", "s")
+            plural(v.undated)
         )
     } else {
         String::new()
@@ -63,7 +63,7 @@ pub fn voice(stats: &Stats) -> String {
                     "{} \u{b7} {} note{}",
                     duration(p.seconds as f64),
                     thousands(count),
-                    plural(count, "", "s")
+                    plural(count)
                 ),
             )
             .who(p.key.clone())
