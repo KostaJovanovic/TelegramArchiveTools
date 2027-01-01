@@ -29,6 +29,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use tgx_archive::{MediaRow, Store, StoredTopic};
+use tgx_media::names::NameBook;
 use tgx_media::topics::{topic_dirname, GENERAL_TITLE, GENERAL_TOPIC_ID};
 
 /// One chat written out.
@@ -288,7 +289,8 @@ async fn write_topic(
     done: &mut Unpacked,
     names: &mut HashMap<String, String>,
 ) -> Result<(), UnpackError> {
-    for m in store.messages_of(chat_id, topic_id).await? {
+    let mut paths = Paths::default();
+    for mut m in store.messages_of(chat_id, topic_id).await? {
         if let (Some(id), Some(name)) = (
             m.payload.get("from_id").and_then(Value::as_str),
             m.payload.get("from").and_then(Value::as_str),
@@ -297,11 +299,10 @@ async fn write_topic(
                 .entry(id.to_string())
                 .or_insert_with(|| name.to_string());
         }
-        if let Some(rows) = media.get(&m.id) {
-            write_media(store, dir, rows, &m.payload, done).await?;
-        }
+        let rows = media.get(&m.id).map_or(&[][..], Vec::as_slice);
+        write_media(store, dir, rows, &mut m.payload, &mut paths, done).await?;
         // **After the media**, because the preview is checked against what
-        // is actually on disk.
+        // is actually on disk, and the names may have changed.
         let mut payload = m.payload;
         if let Some(p) = presentation(&payload, dir) {
             payload.insert("_p".into(), Value::Object(p));
@@ -325,59 +326,142 @@ fn contained(path: &str) -> Option<&Path> {
     (!path.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))).then_some(p)
 }
 
-/// Write one message's files out of the database, and the thumbnail its
-/// payload names.
+/// Which file each path of one topic's folder belongs to.
 ///
-/// **A file already on disk is not written again**: two messages forwarding
-/// the same photo share one path, exactly as the folder export wrote it once.
+/// **A stored path is unique only within the run that wrote it**: every sync
+/// numbers its names afresh, so two documents called `report.pdf` that arrived
+/// in different syncs are both stored as `files/report.pdf`. Written out as
+/// stored, the second was never written and both messages opened the first. So
+/// the first file to ask for a path keeps it, and another is renamed the way
+/// a folder export renames a clash, in the message as well.
+#[derive(Default)]
+struct Paths {
+    book: NameBook,
+    /// The path given to each file the database links, by its blob key.
+    by_file: HashMap<(i64, String), String>,
+    /// The last path given for a stored path and size, and whether a linked
+    /// file has it. What a message with **no** link goes by: older builds
+    /// linked only the first message that carried a file.
+    by_name: HashMap<(String, i64), (String, bool)>,
+}
+
+impl Paths {
+    /// Where `file` goes, given the path and the size its message records.
+    fn of(&mut self, file: Option<(i64, String)>, stored: &str, size: i64) -> String {
+        if let Some(path) = file.as_ref().and_then(|f| self.by_file.get(f)) {
+            return path.clone();
+        }
+        let name = (stored.to_string(), size);
+        let path = match self.by_name.get(&name) {
+            Some((path, linked)) if file.is_none() || !linked => path.clone(),
+            _ => {
+                let (dir, base) = stored.rsplit_once('/').unwrap_or(("", stored));
+                // A path with no folder comes back as `/name`.
+                let claimed = self.book.claim(dir, base);
+                claimed.trim_start_matches('/').to_string()
+            }
+        };
+        self.by_name.insert(name, (path.clone(), file.is_some()));
+        if let Some(file) = file {
+            self.by_file.insert(file, path.clone());
+        }
+        path
+    }
+}
+
+/// Write one message's files out of the database, and the thumbnail its
+/// payload names, and put the path each was given into the payload.
+///
+/// **A file is written once**: two messages forwarding the same photo share
+/// one path, exactly as the folder export wrote it once. The name is the one
+/// the message has, which is the first it was given; a link written by a later
+/// sync may hold that sync's.
 async fn write_media(
     store: &Store,
     dir: &Path,
     rows: &[MediaRow],
-    payload: &Map<String, Value>,
+    payload: &mut Map<String, Value>,
+    paths: &mut Paths,
     done: &mut Unpacked,
 ) -> Result<(), UnpackError> {
+    // The path the message names under `key`: not a "not saved" sentence, and
+    // not one that leaves the folder.
+    fn named(payload: &Map<String, Value>, key: &str) -> Option<String> {
+        let path = payload.get(key).and_then(Value::as_str)?;
+        let real = !tgx_format::placeholder::is_skipped(path) && contained(path).is_some();
+        real.then(|| path.to_string())
+    }
+    fn size(payload: &Map<String, Value>, key: &str) -> i64 {
+        let key = match key {
+            "photo" => "photo_file_size",
+            "file" => "file_size",
+            _ => "thumbnail_file_size",
+        };
+        payload.get(key).and_then(Value::as_i64).unwrap_or(0)
+    }
+
     for row in rows {
-        let Some(rel) = contained(&row.path) else {
+        let name = named(payload, &row.role);
+        let stored = name.as_deref().unwrap_or(&row.path);
+        if contained(stored).is_none() {
             log::warn!(
                 "unpack: message {} names a media path outside its folder; skipped",
                 row.message_id
             );
             done.refused += 1;
             continue;
-        };
-        let dest = dir.join(rel);
-        if dest.exists() {
+        }
+        let file = (row.file_id, row.kind.clone());
+        let path = paths.of(Some(file), stored, size(payload, &row.role));
+        let dest = dir.join(&path);
+        if !dest.exists() {
+            match store.blob(row.file_id, &row.kind).await? {
+                Some(bytes) => {
+                    write_file(&dest, &bytes)?;
+                    done.files += 1;
+                }
+                // Over the blob ceiling, or a link whose bytes never arrived.
+                // The JSON still names it, as the folder export's would have.
+                None => {
+                    done.missing += 1;
+                    if name.is_none() {
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(named) = payload.get_mut(&row.role) {
+            *named = json!(path);
+        }
+    }
+    // A file no link records: its own message's path, unless that is another
+    // file's.
+    for key in ["photo", "file"] {
+        if rows.iter().any(|r| r.role == key) {
             continue;
         }
-        match store.blob(row.file_id, &row.kind).await? {
-            Some(bytes) => {
-                write_file(&dest, &bytes)?;
-                done.files += 1;
-            }
-            // Over the blob ceiling, or a link whose bytes never arrived. The
-            // JSON still names it, as the folder export's would have.
-            None => done.missing += 1,
+        if let Some(stored) = named(payload, key) {
+            let path = paths.of(None, &stored, size(payload, key));
+            payload.insert(key.into(), json!(path));
         }
     }
 
     // Telegram's own thumbnail, stored against the file it belongs to. Only a
     // document has one — a photo *is* its own image.
-    let thumb = payload
-        .get("thumbnail")
-        .and_then(Value::as_str)
-        .filter(|t| !tgx_format::placeholder::is_skipped(t));
-    let owner = rows.iter().find(|r| r.role == "file");
-    if let (Some(thumb), Some(owner)) = (thumb, owner) {
-        if let Some(rel) = contained(thumb) {
-            let dest = dir.join(rel);
-            if !dest.exists() {
-                if let Some(bytes) = store.thumb(owner.file_id, &owner.kind).await? {
-                    write_file(&dest, &bytes)?;
-                    done.files += 1;
-                }
+    if let Some(thumb) = named(payload, "thumbnail") {
+        let owner = rows.iter().find(|r| r.role == "file");
+        // By its stored path too: a repeat of a file has a thumbnail of its
+        // own in a folder export.
+        let file = owner.map(|o| (o.file_id, format!("{} {thumb}", o.kind)));
+        let path = paths.of(file, &thumb, size(payload, "thumbnail"));
+        let dest = dir.join(&path);
+        if let (Some(owner), false) = (owner, dest.exists()) {
+            if let Some(bytes) = store.thumb(owner.file_id, &owner.kind).await? {
+                write_file(&dest, &bytes)?;
+                done.files += 1;
             }
         }
+        payload.insert("thumbnail".into(), json!(path));
     }
     Ok(())
 }
@@ -696,6 +780,88 @@ mod tests {
             std::fs::read(d.root.join("result.json")).unwrap(),
             std::fs::read(direct.join("result.json")).unwrap()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn two_files_stored_under_one_path_come_out_as_two() {
+        let dir = tmp("one-path");
+        let db = dir.join("x.sqlite");
+        {
+            let store = Store::open(&db).await.unwrap();
+            store.upsert_chat(1, "X", "private_group", 1).await.unwrap();
+            for (file, bytes) in [(50, b"first"), (60, b"other")] {
+                store
+                    .put_blob(file, "files", "application/pdf", None, bytes, 1)
+                    .await
+                    .unwrap();
+                store
+                    .put_thumb(file, "files", &file.to_string().into_bytes())
+                    .await
+                    .unwrap();
+            }
+            // (message, stored name, size, linked file, the link's own name)
+            let report = "files/report.pdf";
+            let messages = [
+                (1, report, 5, Some(50), report),
+                // Another run's file of the same name, its case aside.
+                (2, "files/Report.pdf", 6, Some(60), "files/Report.pdf"),
+                // Sent again, before a repeat was linked.
+                (3, "files/Report.pdf", 6, None, ""),
+                // The first file again, the link named by a later sync.
+                (4, report, 5, Some(50), "files/report (7).pdf"),
+                // Bytes that never arrived, under the same name.
+                (5, report, 9, Some(70), report),
+                // A placeholder stays one when there is nothing to show...
+                (6, crate::plan::TOO_LARGE, 8, Some(80), "files/big.zip"),
+                // ...and goes when the file did arrive.
+                (7, crate::plan::TOO_LARGE, 5, Some(50), report),
+            ];
+            for (id, name, size, file, link) in messages {
+                let mut m = msg(id, "x");
+                m.insert("file".into(), json!(name));
+                m.insert("file_size".into(), json!(size));
+                if id < 3 {
+                    m.insert("thumbnail".into(), json!(format!("{name}_thumb.jpg")));
+                }
+                let m = tgx_format::order::ordered(&m);
+                store.merge(1, id, None, &m, 1).await.unwrap();
+                if let Some(file) = file {
+                    store
+                        .link_media(1, id, "file", file, "files", link)
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+        let d = write_classic(&db, &dir.join("out"), &json_only())
+            .await
+            .unwrap()
+            .remove(0);
+        let raw = std::fs::read_to_string(d.root.join("result.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let named = |i: usize, key: &str| parsed["messages"][i][key].as_str().unwrap().to_string();
+        let read = |path: String| std::fs::read(d.root.join(path)).ok();
+        for (i, bytes) in [
+            (0, Some(&b"first"[..])),
+            (1, Some(b"other")),
+            (2, Some(b"other")),
+            (3, Some(b"first")),
+            (4, None),
+            (6, Some(b"first")),
+        ] {
+            assert_eq!(
+                read(named(i, "file")).as_deref(),
+                bytes,
+                "message {}",
+                i + 1
+            );
+        }
+        assert_eq!(named(0, "file"), "files/report.pdf", "the first keeps it");
+        assert_eq!(named(5, "file"), crate::plan::TOO_LARGE);
+        assert_eq!(read(named(0, "thumbnail")).unwrap(), b"50");
+        assert_eq!(read(named(1, "thumbnail")).unwrap(), b"60");
+        assert_eq!((d.files, d.missing), (4, 2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

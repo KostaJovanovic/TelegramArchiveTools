@@ -5,8 +5,8 @@
 //! where nearly all the wall-clock speed comes from.
 //!
 //! **Downloads are validated.** A call that returns without error but writes
-//! zero bytes, or fewer than promised, counts as a failure: the remnant is deleted and the path is
-//! recorded in `missing_media.txt`. Never count a success on the return value
+//! zero bytes, or fewer than promised, counts as a failure: the remnant is
+//! deleted and the path is recorded in `missing_media.txt`. Never count a success on the return value
 //! alone — the HTML references the file before it is fetched, so a silent
 //! failure is a broken link in the archive rather than an error anyone sees.
 
