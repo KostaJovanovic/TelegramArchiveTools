@@ -33,11 +33,14 @@ pub const PHOTO_CHARS: usize = 1500;
 
 /// A linked page's text past this is cut: ReVision's `TEXT_CAP` for a link
 /// (~7K tokens). A message is never split, so a line with a long page is a
-/// part of its own, as a long document's is.
+/// part of its own, as a long document's is. The pages of one message share
+/// it: three long ones were more than the context, and the part was refused
+/// with the message's own words in it.
 pub const PAGE_CHARS: usize = 20_000;
 
-/// ` [linked page "title" (site, published day): text]`.
-fn page_part(page: &tga_notes::Page) -> String {
+/// ` [linked page "title" (site, published day): text]`, the text at most
+/// `cap` characters.
+fn page_part(page: &tga_notes::Page, cap: usize) -> String {
     let mut s = String::from(" [linked page");
     if !page.title.is_empty() {
         s.push_str(&format!(" \"{}\"", flat(&page.title, 300)));
@@ -56,7 +59,7 @@ fn page_part(page: &tga_notes::Page) -> String {
     if !about.is_empty() {
         s.push_str(&format!(" ({})", about.join(", ")));
     }
-    let text = flat(&page.text, PAGE_CHARS);
+    let text = flat(&page.text, cap);
     if !text.is_empty() {
         s.push_str(&format!(": {text}"));
     }
@@ -136,8 +139,12 @@ pub fn line(row: &Row, topic: Option<&str>) -> String {
             flat(&row.speech_text, SPEECH_CHARS)
         ));
     }
-    for page in &row.pages {
-        s.push_str(&page_part(page));
+    // An even share each of what is left, so a short page's goes to the next.
+    let mut left = PAGE_CHARS;
+    for (i, page) in row.pages.iter().enumerate() {
+        let cap = (left / (row.pages.len() - i)).max(1);
+        left = left.saturating_sub(page.text.chars().count().min(cap));
+        s.push_str(&page_part(page, cap));
     }
     if let Some(n) = row.reactions.filter(|&n| n > 0) {
         s.push_str(&format!(" ({n} reaction{})", if n == 1 { "" } else { "s" }));
@@ -348,6 +355,19 @@ mod tests {
         };
         let out = line(&r, None);
         assert!(out.contains(&format!("[linked page: {}…]", "x".repeat(PAGE_CHARS - 1))));
+
+        // Several share the one cap, and a short one leaves its share.
+        let page = |text: String| tga_notes::Page {
+            text,
+            ..Default::default()
+        };
+        r.text = "vidi ovo".into();
+        r.pages = vec![page("kratko".into())];
+        r.pages.extend((0..4).map(|_| page("x".repeat(PAGE_CHARS))));
+        let out = line(&r, None);
+        assert!(out.starts_with("#6 10:40 Ana: vidi ovo [linked page: kratko]"));
+        let read = out.matches(['x', '…']).count();
+        assert!((PAGE_CHARS - 10..=PAGE_CHARS).contains(&read), "{read}");
     }
 
     #[test]
