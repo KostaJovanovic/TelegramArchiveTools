@@ -201,7 +201,7 @@ impl Shell {
                 database,
             } => {
                 if let Some(db) = &database {
-                    self.viewer.synced(std::path::Path::new(db), chat_id);
+                    self.viewer.synced(db, chat_id);
                 }
                 // **Report after export.** Handed over as each chat finishes,
                 // not when the run does, so the reports are written while the

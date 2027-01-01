@@ -80,6 +80,9 @@ pub fn stop(holder: &Holder) -> Result<(), String> {
     imp::terminate(holder.pid)
 }
 
+/// The executable a process was started from. `instance` asks it too.
+pub(crate) use imp::image;
+
 #[cfg(windows)]
 mod imp {
     use std::path::PathBuf;
