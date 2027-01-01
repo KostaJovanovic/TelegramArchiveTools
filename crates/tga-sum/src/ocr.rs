@@ -354,6 +354,14 @@ impl Readings {
         self.map.get(key).map(String::as_str)
     }
 
+    pub fn put(&mut self, key: String, text: String) {
+        self.map.insert(key, text);
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.map.remove(key);
+    }
+
     pub fn extend(&mut self, read: HashMap<String, String>) {
         self.map.extend(read);
     }

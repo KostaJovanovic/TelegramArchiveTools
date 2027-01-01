@@ -23,6 +23,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use tga_sum::ocr::{Photo, Readings};
+use tga_sum::speech::Heard;
 use tga_sum::{
     Cache, Client, Event, Grounding, Keeper, Lang, Launch, Length, Request, Summary, Turn, Want,
 };
@@ -1329,6 +1330,10 @@ pub fn read_photos(
 /// program started is stopped first — never another program's, which leaves
 /// the recordings unheard, said. Like the photos, an extra: only a stop ends
 /// the run. How many were left unheard.
+///
+/// **Each is kept as soon as it is heard**, so a stopped run hears none
+/// twice. Serbian speech still waits for Gemma then, and is kept as heard
+/// ([`unstitched`]) until it is stitched, by this run or the next.
 pub fn read_speech(
     chat: &Chat,
     rows: &mut [tga_notes::Row],
@@ -1364,32 +1369,56 @@ pub fn read_speech(
         return Ok(0);
     }
     let client = Client::new(server.port);
-    if !keeper.running_on(server.port) && client.healthy() {
-        say(format!(
-            "{} recordings not heard: another program's model server holds the card. \
-             Stop it in the Summaries view to hear them.",
-            todo.len()
-        ));
-        return Ok(todo.len());
-    }
-    keeper.stop();
     let started = Instant::now();
-    let items: Vec<tga_sum::speech::Recording> = todo
-        .iter()
-        .filter_map(|(row, key, file)| {
+    let waiting = |heard: &Readings| -> Vec<(String, Heard)> {
+        let mut keys: Vec<&String> = todo.iter().map(|(_, key, _)| key).collect();
+        keys.sort();
+        keys.dedup();
+        keys.into_iter()
+            .filter_map(|k| Some((k.clone(), Heard::from_json(heard.get(&unstitched(k))?)?)))
+            .collect()
+    };
+    let before: HashSet<String> = waiting(&heard).into_iter().map(|(k, _)| k).collect();
+    let unheard_yet = || todo.iter().filter(|(_, key, _)| !before.contains(key));
+    let total = unheard_yet().count();
+    if total > 0 {
+        if !keeper.running_on(server.port) && client.healthy() {
+            say(format!(
+                "{} recordings not heard: another program's model server holds the card. \
+                 Stop it in the Summaries view to hear them.",
+                todo.len()
+            ));
+            return Ok(todo.len());
+        }
+        keeper.stop();
+        let mut items = unheard_yet().filter_map(|(row, key, file)| {
             Some(tga_sum::speech::Recording {
                 key: key.clone(),
                 bytes: chat.bytes(file)?,
                 suffix: suffix_of(&rows[*row].media),
             })
-        })
-        .collect();
-    let mut lines = tga_sum::speech::transcribe_all(whisper, items, cancel, &mut |s| say(s))
+        });
+        tga_sum::speech::transcribe_all(
+            whisper,
+            total,
+            &mut items,
+            cancel,
+            &mut |key, h| {
+                if h.alt.is_empty() {
+                    heard.put(key, h.text());
+                } else {
+                    heard.put(unstitched(&key), h.to_json());
+                }
+                heard.save();
+            },
+            &mut |s| say(s),
+        )
         .map_err(|e| e.to_string())?;
+    }
     // Serbian speech has a second version: Gemma, which the summary loads
     // next anyway, stitches the two. Without it the plain one stays.
-    let twice = lines.values().filter(|h| !h.alt.is_empty()).count();
-    if twice > 0 {
+    let mut twice = waiting(&heard);
+    if !twice.is_empty() {
         match keeper.ensure(
             &client,
             server.launch.as_ref(),
@@ -1398,11 +1427,17 @@ pub fn read_speech(
             &mut |s| say(s),
         ) {
             Ok(_) => {
-                say(format!("Stitching {twice} Serbian transcripts"));
-                for h in lines.values_mut() {
+                say(format!("Stitching {} Serbian transcripts", twice.len()));
+                for (key, h) in &mut twice {
                     match tga_sum::speech::stitch(&client, h, cancel) {
-                        Ok(Some(stitched)) => h.lines = stitched,
-                        Ok(None) => {}
+                        Ok(stitched) => {
+                            if let Some(lines) = stitched {
+                                h.lines = lines;
+                            }
+                            heard.put(key.clone(), h.text());
+                            heard.remove(&unstitched(key));
+                            heard.save();
+                        }
                         Err(tga_sum::Error::Cancelled) => {
                             return Err(tga_sum::Error::Cancelled.to_string())
                         }
@@ -1417,20 +1452,24 @@ pub fn read_speech(
             Err(tga_sum::Error::Cancelled) => return Err(tga_sum::Error::Cancelled.to_string()),
             Err(e) => say(format!("Serbian transcripts not stitched: {e}")),
         }
+        for (key, h) in &twice {
+            if heard.get(key).is_none() {
+                heard.put(key.clone(), h.text());
+                heard.remove(&unstitched(key));
+            }
+        }
+        heard.save();
     }
-    let read: HashMap<String, String> = lines.into_iter().map(|(k, h)| (k, h.text())).collect();
     let (mut with_text, mut unheard) = (0, 0);
     for (row, key, _) in &todo {
-        match read.get(key) {
+        match heard.get(key) {
             Some(text) => {
-                rows[*row].speech_text = text.clone();
+                rows[*row].speech_text = text.to_string();
                 with_text += usize::from(!text.is_empty());
             }
             None => unheard += 1,
         }
     }
-    heard.extend(read);
-    heard.save();
     say(format!(
         "Heard {} recordings in {:.0} s, {with_text} with speech; {} heard before",
         todo.len() - unheard,
@@ -1438,6 +1477,12 @@ pub fn read_speech(
         count - todo.len()
     ));
     Ok(unheard)
+}
+
+/// What a recording is kept under while its two Serbian versions wait to be
+/// stitched: beside `key`, which a finished transcript has.
+fn unstitched(key: &str) -> String {
+    format!("{key}:unstitched")
 }
 
 /// What was heard before, into its rows; the recordings still to hear, with
@@ -2020,6 +2065,69 @@ mod tests {
             after: None,
         };
         assert_eq!(chat.estimate(&o, tga_sum::Sizes::of("")).photos, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run stopped before Gemma stitched: the next one hears nothing again,
+    /// and with no Gemma to be had keeps the plain version.
+    #[test]
+    fn a_recording_heard_by_a_stopped_run_is_not_heard_again() {
+        let dir = synthetic("speech");
+        std::fs::write(
+            dir.join("result.json"),
+            r#"{"name": "Scratch", "type": "private_supergroup", "id": 1, "messages": [
+ {"id": 1, "type": "message", "date": "2025-01-04T09:00:00", "date_unixtime": "1735977600",
+  "from": "Ana", "from_id": "user1", "file": "a.ogg", "media_type": "voice_message",
+  "text": "", "text_entities": []}
+]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("a.ogg"), b"ogg").unwrap();
+        let chat = Chat::open(&dir, None).unwrap();
+        let mut rows = chat.rows(day("2025-01-04"), day("2025-01-04"), None);
+        let gone = dir.join("no-python.exe");
+        let whisper = tga_sum::speech::Whisper {
+            python: gone.clone(),
+            model: gone,
+            serbian: None,
+            voices: None,
+        };
+        let key = Readings::key(&whisper.setup(), &chat.recordings(&rows)[0].1);
+        let mut kept = speech_at(&chat.home);
+        kept.put(
+            unstitched(&key),
+            Heard {
+                lines: vec![(0.0, "sutra u podne".into())],
+                alt: "sutra u podne.".into(),
+            }
+            .to_json(),
+        );
+        kept.save();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let server = Server {
+            port,
+            launch: None,
+            photos: true,
+            ocr: None,
+            whisper: Some(whisper),
+            revision: None,
+            links: false,
+        };
+        let said = std::cell::RefCell::new(Vec::new());
+        let never = AtomicBool::new(false);
+        let unheard = read_speech(&chat, &mut rows, &server, &Keeper::new(), &never, &|s| {
+            said.borrow_mut().push(s)
+        })
+        .unwrap();
+        assert_eq!(unheard, 0);
+        assert_eq!(rows[0].speech_text, "sutra u podne");
+        let said = said.into_inner();
+        assert!(!said.iter().any(|s| s.contains("Whisper")), "{said:?}");
+        let kept = speech_at(&chat.home);
+        assert_eq!(kept.get(&key), Some("sutra u podne"));
+        assert_eq!(kept.get(&unstitched(&key)), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

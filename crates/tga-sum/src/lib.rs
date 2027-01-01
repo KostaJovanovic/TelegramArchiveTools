@@ -1868,10 +1868,7 @@ pub fn ground(
             grounding.text = lines_of(&listed);
             // As a summary from notes: the ids it is shown, not every id in
             // the range.
-            grounding.known = listed
-                .iter()
-                .flat_map(|n| n.ids.iter().copied())
-                .collect();
+            grounding.known = listed.iter().flat_map(|n| n.ids.iter().copied()).collect();
             grounding.notes = true;
             grounding.listed = listed;
             grounding.days = days;
