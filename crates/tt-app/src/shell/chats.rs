@@ -405,6 +405,13 @@ impl Shell {
             // searches.
             if chat.is_forum {
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
+                // A bigger target than the mark: six points is hard to rest on.
+                ui.interact(
+                    dot.expand(8.0),
+                    egui::Id::new(("forum", chat.id)),
+                    Sense::hover(),
+                )
+                .on_hover_text("A forum: a group split into topics");
                 ui.painter()
                     .rect_filled(dot, egui::CornerRadius::ZERO, forum_dot(&p));
                 ui.add_space(8.0);
