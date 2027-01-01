@@ -1047,6 +1047,20 @@ impl Store {
         })
     }
 
+    /// Has one read of `chat_id` from its first message to its last finished,
+    /// downloads included? A run that was stopped or failed has no
+    /// `reached_end`, and a windowed one says nothing about what is older.
+    pub async fn read_whole(&self, chat_id: i64) -> Result<bool, Error> {
+        Ok(self
+            .row(
+                "SELECT 1 FROM runs
+                  WHERE chat_id = ?1 AND mode = 'full' AND reached_end = 1 LIMIT 1",
+                params![chat_id],
+            )
+            .await?
+            .is_some())
+    }
+
     /// The id to resume a database-only run from: the `keep`-th newest stored
     /// message, or 0 when fewer than that are stored.
     ///
@@ -2739,6 +2753,21 @@ mod tests {
         assert_eq!(s.window_start(1, 10).await.unwrap(), 90);
         // 0 means "only what is new": start at the newest stored id.
         assert_eq!(s.window_start(1, 0).await.unwrap(), 100);
+    }
+
+    #[tokio::test]
+    async fn only_a_full_read_that_finished_counts_as_the_whole_chat() {
+        let s = store("read-whole").await;
+        // Stopped: a run row that was never finished.
+        s.start_run(1, "full", None, "{}", 1).await.unwrap();
+        // The window a build before this rule then read.
+        let run = s.start_run(1, "window", None, "{}", 2).await.unwrap();
+        s.finish_run(run, 0, 0, 0, 0, true, 2).await.unwrap();
+        assert!(!s.read_whole(1).await.unwrap());
+        let run = s.start_run(1, "full", None, "{}", 3).await.unwrap();
+        s.finish_run(run, 0, 0, 0, 0, true, 3).await.unwrap();
+        assert!(s.read_whole(1).await.unwrap());
+        assert!(!s.read_whole(2).await.unwrap(), "another chat's");
     }
 
     #[tokio::test]

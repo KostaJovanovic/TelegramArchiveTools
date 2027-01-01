@@ -11,8 +11,8 @@
 //! The resume loop exists so a long `FloodWait` mid-history resumes instead of
 //! aborting, and gives up only after [`MAX_STALLED_WAITS`] waits with **no
 //! progress** — a wait that moved the cursor forward resets the counter. A
-//! Telegram server error that outlasts `client::Patient` resumes the same way,
-//! after [`UNAVAILABLE_PAUSE`].
+//! Telegram server error that outlasts `client::Patient`, and a connection that
+//! dropped, resume the same way, after [`UNAVAILABLE_PAUSE`].
 
 use crate::cancel::Cancel;
 use crate::client::ChatInfo;
@@ -53,6 +53,17 @@ pub const MAX_STALLED_WAITS: u32 = 10;
 /// still ends the chat — about seven minutes in, with everything read so far
 /// kept.
 pub const UNAVAILABLE_PAUSE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long to wait before asking for the same page again, or `None` when
+/// asking again is no use. Every reader of a history resumes by this rule,
+/// counting its waits against [`MAX_STALLED_WAITS`].
+pub(crate) fn resume_after(e: &EnrichError) -> Option<std::time::Duration> {
+    match e {
+        EnrichError::Transient(d) => Some(*d),
+        EnrichError::Unavailable(_) | EnrichError::Offline(_) => Some(UNAVAILABLE_PAUSE),
+        _ => None,
+    }
+}
 
 /// How many bytes of files the database ingest stores between commits.
 ///
@@ -265,11 +276,13 @@ pub fn detail_wanted() -> bool {
 /// is producing a complete standalone folder. If Database mode did that too it
 /// would cost exactly as much and save nothing.
 ///
-/// A first sync reads everything (`stored == 0`): there is nothing to window
-/// against, and windowing anyway would store the newest few hundred messages of
-/// a chat and call the archive done.
-pub fn reads_a_window(database_mode: bool, reread_all: bool, stored: i64) -> bool {
-    database_mode && !reread_all && stored > 0
+/// **Until one full read has finished, every sync reads everything**
+/// (`read_whole`, from [`tgx_archive::Store::read_whole`]). The test was
+/// whether anything was stored, and the downloads start only after the whole
+/// read: a first sync stopped in between had every message and none of their
+/// files, and each later window passed the old ones by for good.
+pub fn reads_a_window(database_mode: bool, reread_all: bool, read_whole: bool) -> bool {
+    database_mode && !reread_all && read_whole
 }
 
 /// Is this file worth fetching in Database mode?
@@ -1318,10 +1331,8 @@ impl<'a> ChatExporter<'a> {
             let (stored_all, stored_live) = store.message_count(chat.id).await?;
             result.db_archived = stored_all as usize;
             first_sync = stored_all == 0;
-            // A first sync has nothing to window against, so it reads
-            // everything — otherwise a fresh archive would store the newest 500
-            // messages of a chat and call itself done.
-            result.windowed = reads_a_window(db, self.settings.reread_all, stored_all);
+            let read_whole = store.read_whole(chat.id).await?;
+            result.windowed = reads_a_window(db, self.settings.reread_all, read_whole);
             if result.windowed {
                 start = store
                     .window_start(chat.id, self.settings.reread_window)
@@ -1344,13 +1355,15 @@ impl<'a> ChatExporter<'a> {
                     self.settings.reread_window
                 )));
             } else if db {
-                // Say *why*: the two causes look identical in the log otherwise,
+                // Say *why*: the causes look identical in the log otherwise,
                 // and a "Re-read the whole history" left ticked reads as the
                 // window being ignored.
                 progress(Progress::Log(format!(
                     "database: reading the whole history ({}), so every deletion is noticed",
                     if stored_all == 0 {
                         "nothing archived yet"
+                    } else if !read_whole {
+                        "no full read of this chat has finished yet"
                     } else {
                         "\"Re-read the whole history\" is on"
                     }
@@ -1631,42 +1644,38 @@ impl<'a> ChatExporter<'a> {
                         }
                     }
                     Ok(None) => break 'resume,
-                    Err(e) => match classify(&e) {
-                        EnrichError::Transient(d) => {
-                            stalled += 1;
-                            if stalled >= MAX_STALLED_WAITS {
-                                // `run` closes what we have before giving up,
-                                // or the buffered writes would be lost.
-                                return Err(ExportError::Stalled { waits: stalled });
-                            }
-                            progress(Progress::FloodWait {
-                                seconds: d.as_secs(),
+                    // A server error only gets here once `client::Patient` has
+                    // re-sent this page three times. Ending the chat on one
+                    // cost 74,000 messages of 122,487, and a dropped
+                    // connection ended it the same way. Resumed from the
+                    // cursor, against one no-progress budget.
+                    Err(e) => {
+                        let e = classify(&e);
+                        let Some(pause) = resume_after(&e) else {
+                            return Err(ExportError::Invocation(e.to_string()));
+                        };
+                        stalled += 1;
+                        if stalled >= MAX_STALLED_WAITS {
+                            // `run` closes what we have before giving up,
+                            // or the buffered writes would be lost.
+                            return Err(if e.is_transient() {
+                                ExportError::Stalled { waits: stalled }
+                            } else {
+                                ExportError::Invocation(format!(
+                                    "{e} — {stalled} times with no message in between"
+                                ))
                             });
-                            sleep_in_slices_until(d, cancel).await;
-                            continue 'resume;
                         }
-                        // Only reached once `client::Patient` has re-sent this
-                        // page three times. It fell to the arm below and ended
-                        // the chat: one `RPC_CALL_FAIL`, 48,312 messages into
-                        // 122,487. Resumed from the cursor instead, against the
-                        // same no-progress budget as a rate limit.
-                        EnrichError::Unavailable(name) => {
-                            stalled += 1;
-                            if stalled >= MAX_STALLED_WAITS {
-                                return Err(ExportError::Invocation(format!(
-                                    "Telegram kept failing on its side ({name}) — \
-                                     {stalled} times with no message in between"
-                                )));
+                        progress(if e.is_transient() {
+                            Progress::FloodWait {
+                                seconds: pause.as_secs(),
                             }
-                            progress(Progress::Log(format!(
-                                "Telegram failed on its side ({name}) — trying again in {}s",
-                                UNAVAILABLE_PAUSE.as_secs()
-                            )));
-                            sleep_in_slices_until(UNAVAILABLE_PAUSE, cancel).await;
-                            continue 'resume;
-                        }
-                        other => return Err(ExportError::Invocation(other.to_string())),
-                    },
+                        } else {
+                            Progress::Log(format!("{e} — trying again in {}s", pause.as_secs()))
+                        });
+                        sleep_in_slices_until(pause, cancel).await;
+                        continue 'resume;
+                    }
                 }
             }
         }
@@ -2083,6 +2092,13 @@ impl<'a> ChatExporter<'a> {
                     total: storable.len(),
                 }));
             }
+        }
+
+        // **Stopped during the last batch is stopped.** The check above runs
+        // between batches, so a run stopped in its last one ended here as a
+        // finished read, and the files it skipped were never asked for again.
+        if db && cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
         }
 
         // **The scratch tree goes here on the way through**, the bytes it held
@@ -2617,15 +2633,34 @@ mod tests {
 
     #[test]
     fn only_a_database_run_reads_a_window() {
-        // Database mode with an archive to window against: the whole point.
-        assert!(reads_a_window(true, false, 6643));
+        // Database mode with a whole chat archived: the whole point.
+        assert!(reads_a_window(true, false, true));
         // Classic re-reads the chat from the beginning every time — it is
         // producing a complete standalone folder.
-        assert!(!reads_a_window(false, false, 6643));
-        // The first sync has nothing to window against, so it reads everything.
-        assert!(!reads_a_window(true, false, 0));
+        assert!(!reads_a_window(false, false, true));
+        // Nothing archived yet, or a first sync that was interrupted: the
+        // files of what it did read were never fetched.
+        assert!(!reads_a_window(true, false, false));
         // "Re-read the whole history" overrides the window.
-        assert!(!reads_a_window(true, true, 6643));
+        assert!(!reads_a_window(true, true, true));
+    }
+
+    #[test]
+    fn a_read_resumes_on_what_can_pass_and_ends_on_what_cannot() {
+        let wait = std::time::Duration::from_secs(7);
+        assert_eq!(resume_after(&EnrichError::Transient(wait)), Some(wait));
+        for passing in [
+            EnrichError::Unavailable("RPC_CALL_FAIL".into()),
+            EnrichError::Offline("read 0 bytes".into()),
+        ] {
+            assert_eq!(resume_after(&passing), Some(UNAVAILABLE_PAUSE));
+        }
+        for final_ in [
+            EnrichError::Refused("CHANNEL_PRIVATE".into()),
+            EnrichError::Failed("bad response".into()),
+        ] {
+            assert_eq!(resume_after(&final_), None);
+        }
     }
 
     #[test]

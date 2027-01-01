@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::cancel::Cancel;
 use crate::config::Settings;
 use crate::convert::{peer_key, NameBook};
-use crate::engine::{sleep_in_slices_until, MAX_STALLED_WAITS, UNAVAILABLE_PAUSE};
+use crate::engine::{resume_after, sleep_in_slices_until, MAX_STALLED_WAITS};
 use crate::enrich::{fetch_participants, Enrichment};
 use crate::error::{classify, EnrichError};
 
@@ -138,7 +138,8 @@ async fn members(
 
 /// Every message, newest first, counted by sender. Service entries (joins,
 /// pins) are not somebody talking and are not counted. Resumes from the last
-/// message read on a rate limit or a Telegram fault, as the export does.
+/// message read on a rate limit, a Telegram fault or a lost connection, as the
+/// export does.
 async fn senders(
     client: &Client,
     peer: crate::dialogs::ChatRef,
@@ -191,10 +192,9 @@ async fn senders(
                 }
                 Ok(None) => break 'resume,
                 Err(e) => {
-                    let pause = match classify(&e) {
-                        EnrichError::Transient(d) => d,
-                        EnrichError::Unavailable(_) => UNAVAILABLE_PAUSE,
-                        other => return Err(other),
+                    let e = classify(&e);
+                    let Some(pause) = resume_after(&e) else {
+                        return Err(e);
                     };
                     stalled += 1;
                     if stalled >= MAX_STALLED_WAITS {

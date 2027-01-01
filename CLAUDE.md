@@ -214,7 +214,9 @@ front ends and the "nothing to write" guard cannot disagree. Classic writes
 Desktop's folders and re-reads the chat from the beginning every run, because it
 produces a complete standalone export. Database writes one accumulating
 `<chat>.sqlite`, media inside, and syncs: what is new plus `reread_window`
-(default 500), with `reread_all` for the whole pass.
+(default 500), with `reread_all` for the whole pass. **The window starts only
+once a full read of the chat has finished** (`Store::read_whole`): downloads
+come after the read, so an interrupted first sync has messages with no files.
 
 Running both was the first design and it is the wrong one: Classic's full
 re-read happens anyway, so the pair costs exactly as much as Classic and is
@@ -332,8 +334,8 @@ the client's retry policy: grammers' own `AutoSleep` for flood waits, plus three
 re-sends (2, 4, 8 s) for the 500 family and -503 `Timeout`, which
 `classify` calls `EnrichError::Unavailable`. grammers' default gives up on
 those at once, and one `RPC_CALL_FAIL` ended a 122,487-message chat at 48,312.
-The read loop resumes on one that outlasts the policy, against
-`MAX_STALLED_WAITS`.
+The read loop resumes on one that outlasts the policy, and on a dropped
+connection (`EnrichError::Offline`), against `MAX_STALLED_WAITS`.
 
 **Anything needing an authorised account calls `ensure_connected` first**
 (`actions::ready`). It bounds a blocked network and names an unauthorised
