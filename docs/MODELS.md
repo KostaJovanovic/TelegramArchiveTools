@@ -77,9 +77,9 @@ Turn the reading off with **Settings › Summaries › Read text in photos**.
 
 ## If it does not start
 
-- **"There is no llama-server and model to start":** the models folder has no
-  `llama-server.exe` or no `.gguf`. Check the two Settings lines that name
-  what was found.
+- **The buttons are off and a line says "No model…" or "No
+  llama-server.exe…":** the models folder has no `.gguf` or no
+  `llama-server.exe`. Check the two Settings lines that name what was found.
 - **It stops while loading:** `llama-server.log` beside `tgx.log`, in
   `TelegramToolsData\`, says why. Usually it ran out of memory: choose a
   smaller file, or lower `-ngl` or `-c`.

@@ -100,11 +100,14 @@ What changed from the plan below while building it:
     article, because no export here carries Telegram's preview text.
   - **Added, not in ReVision:** nothing on this machine's network is fetched.
     Every hop, redirects included, is resolved first and refused if an
-    address is loopback, private, link-local or CGNAT: a message can link
-    `http://127.0.0.1:8080`, which is the model server.
+    address is loopback, private, link-local or CGNAT (an IPv6 address that
+    wraps one included): a message can link `http://127.0.0.1:8080`, which is
+    the model server. The connection goes to the addresses that were checked,
+    never to a second lookup, and the kinds never fetched are checked at
+    every hop too, since a short link can lead to an invite.
   - **In the line:** `[linked page "title" (site, published day): text]`, the
-    text cut at 20,000 characters (ReVision's `TEXT_CAP`). `prompt::VERSION` 6
-    for the sentence explaining it.
+    text cut at 20,000 characters (ReVision's `TEXT_CAP`), which the pages of
+    one message share. `prompt::VERSION` 6 for the sentence explaining it.
   - **Switch:** Settings › Summaries › Read linked pages (`summary_links`,
     **off** by default); `summarise --links` on the command line. A question
     uses the pages a summary fetched and fetches none.
@@ -194,7 +197,9 @@ What changed from the plan below while building it:
   starts with `story`, kept as a note of weight `story` (no ids, dated at the
   part's first day) so the cache, the merge and questions carry it unchanged.
   The merge never sees the stories; they go back in by day ahead of that day's
-  notes. The final prompt tells the summary as the stories do and cites only
+  notes. They take at most half the room of the final call (`STORIES_SHARE`):
+  over that, some are left out evenly across the range, and the status says so,
+  because a month's stories once left no room for the facts. The final prompt tells the summary as the stories do and cites only
   from the notes. Citations stay: Gemma still errs, and the source is how
   that is caught. `prompt::VERSION` 7. Not measured; judged on real chats.
 - **A sweep on ЦМШ's last 12 hours (2026-11-26, the account holder's
@@ -329,7 +334,10 @@ What changed from the plan below while building it:
   - **Speech is an extra, like the photos**: a Whisper that dies or will
     not start keeps what it heard and the summary goes on; a stitching
     error keeps the plain transcript. The runners start isolated (`-I -X
-    utf8`). Speaker marks checked on two senders' voice messages joined
+    utf8`). Every wait has a limit (10 minutes to load, 60 a recording) and
+    answers Stop; one recording is in memory at a time and each transcript is
+    kept as it is heard; what a killed run left in the temp folder is cleared
+    by the next. Speaker marks checked on two senders' voice messages joined
     into one file: `S1` at 0 s, `S2` at 29.1 s (the join at 29.4 s).
 - **ReVision's server is reported, and can be stopped (2026-10-15, the
   account holder's ask).** While the view is open and nothing of ours is on
@@ -534,7 +542,11 @@ On Summarise:
 | healthy, serving something else (e.g. another program's OCR model) | say which, do nothing |
 | nothing | start ours (`CREATE_NO_WINDOW`, absolute path, output to `llama-server.log` beside `tgx.log`), wait for `/health` with a timeout, show "Starting Gemma…" |
 
-Ours stops after the idle time and when the window closes. Gemma takes 15.1 GB
+With nothing on the port and no model or no `llama-server.exe` to start, the
+buttons are off and a line says which is missing.
+
+Ours stops after the idle time, when the port in Settings changes, and when the
+program ends, however it ends (a Windows job object holds it). Gemma takes 15.1 GB
 of the 16 GB card; desktop apps holding GPU memory push it to RAM and make it
 ~2.5× slower. The status line shows tokens/s so that is visible, and the view
 says to close apps rather than changing the context size.
