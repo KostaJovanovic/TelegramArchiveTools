@@ -318,6 +318,22 @@ pub(super) enum Mode {
     OneChat,
 }
 
+/// What a worker has sent since the last frame, and whether its channel is
+/// closed: after the ending was applied that is nothing, and without one the
+/// worker panicked and the job would be shown running for good.
+pub(super) fn arrived<T>(events: &Receiver<T>) -> (Vec<T>, bool) {
+    let mut batch = Vec::new();
+    loop {
+        match events.try_recv() {
+            Ok(event) => batch.push(event),
+            Err(e) => return (batch, e == std::sync::mpsc::TryRecvError::Disconnected),
+        }
+    }
+}
+
+/// What is said of a job whose worker ended without saying how.
+pub(super) const DIED: &str = "It stopped unexpectedly";
+
 /// Everything the Summaries view remembers between frames.
 pub(super) struct SummariesState {
     pub(super) mode: Mode,
@@ -733,19 +749,28 @@ impl SummariesState {
                     self.status = e;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.reading = None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.reading = None;
+                    self.status = DIED.into();
+                }
             }
         }
         if let Some(asking) = &self.asking {
-            let batch: Vec<Reply> = asking.events.try_iter().collect();
+            let (batch, closed) = arrived(&asking.events);
             for r in batch {
                 self.reply(r);
             }
+            if closed && self.asking.is_some() {
+                self.reply(Reply::Done(Err(DIED.into())));
+            }
         }
         let Some(job) = &self.job else { return };
-        let batch: Vec<Progress> = job.events.try_iter().collect();
+        let (batch, closed) = arrived(&job.events);
         for p in batch {
             self.apply(p);
+        }
+        if closed && self.job.is_some() {
+            self.apply(Progress::Done(Err(DIED.into())));
         }
     }
 

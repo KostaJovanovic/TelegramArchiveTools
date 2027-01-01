@@ -222,9 +222,12 @@ impl CatchupState {
             }
         }
         let Some(job) = &self.job else { return };
-        let batch: Vec<Progress> = job.events.try_iter().collect();
+        let (batch, closed) = super::summaries::arrived(&job.events);
         for p in batch {
             self.apply(p);
+        }
+        if closed && self.job.is_some() {
+            self.apply(Progress::Done(Err(super::summaries::DIED.into())));
         }
     }
 
@@ -1482,5 +1485,42 @@ mod tests {
         assert_eq!(fraction, 0.5);
         assert!(line.starts_with("2 of 4 chats · took "), "{line}");
         assert!(c.started.is_none());
+    }
+
+    /// A worker that dies without an ending is a failed run, not one shown
+    /// running for good.
+    #[test]
+    fn a_run_whose_worker_died_is_over() {
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let job = run::spawn(
+            waiting(1).into_iter().map(|c| c.group).collect(),
+            run::Options {
+                days: Days::SinceLast,
+                from_last: true,
+                by_topic: false,
+                lang: Default::default(),
+            },
+            super::super::summaries::summary_server(&Default::default()),
+            Default::default(),
+            PathBuf::new(),
+            std::sync::Arc::new(move || {
+                if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    panic!("the worker dies at its first word");
+                }
+            }),
+        );
+        let mut c = CatchupState {
+            cards: waiting(1),
+            job: Some(job),
+            ..Default::default()
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while c.running() {
+            assert!(std::time::Instant::now() < until, "still shown running");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            c.drain();
+        }
+        assert_eq!(c.status, super::super::summaries::DIED);
+        assert!(matches!(c.cards[0].state, CardState::Failed(_)));
     }
 }
