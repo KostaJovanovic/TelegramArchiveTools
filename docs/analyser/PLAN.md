@@ -312,6 +312,14 @@ unanswerable:
 - **It costs 0.16 s and 27 KB** on a 333,582-message archive: one extra pass
   over the replies.
 
+**The matrix and the network count every link, and the dump keeps a few.** Both
+used to be drawn from the 400 strongest links the dump stored, so in a large
+group a weaker pair read as "never", the people left out were undercounted and
+the most connected person was the one with the strongest links. Who is shown, and
+what joins them, now comes from the full counts; `conversation.edges` stores only
+the links among the sixteen in the matrix (`conversation.matrix`), and a dump
+without that field is drawn the old way.
+
 ## Six more (2026-10-25)
 
 The account holder asked for more of the archive to be analysed, and chose

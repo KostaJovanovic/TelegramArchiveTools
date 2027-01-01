@@ -1,6 +1,6 @@
 //! Who answers whom, how fast, and who is in contact with whom.
 
-use tga_stats::Stats;
+use tga_stats::{Stats, MATRIX_PEOPLE};
 
 use super::*;
 use crate::charts::{self, esc, thousands};
@@ -133,9 +133,15 @@ pub fn conversation(stats: &Stats, names: &Names) -> String {
             bump(&edge.from, edge.count, &mut order);
             bump(&edge.to, edge.count, &mut order);
         }
-        let mut keys = order.clone();
-        keys.sort_by_key(|k| std::cmp::Reverse(volume[k]));
-        keys.truncate(MATRIX_PEOPLE);
+        let keys = if talk.matrix.is_empty() {
+            // A dump from before the people were chosen over every link.
+            let mut keys = order.clone();
+            keys.sort_by_key(|k| std::cmp::Reverse(volume[k]));
+            keys.truncate(MATRIX_PEOPLE);
+            keys
+        } else {
+            talk.matrix.clone()
+        };
 
         let index: HashMap<&str, usize> = keys
             .iter()

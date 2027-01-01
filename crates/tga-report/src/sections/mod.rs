@@ -27,8 +27,6 @@ pub const WIDTH: f64 = 1120.0;
 /// number as every other long list ([`charts::CLIP`]). `report.js` carries it
 /// too, as `SHOWN`, because the people table re-cuts itself when filtered.
 const PEOPLE_SHOWN: usize = charts::CLIP;
-/// The matrix is unreadable past this, and the network diagram says the rest.
-const MATRIX_PEOPLE: usize = 16;
 
 /// Peer key -> display name, for the two charts that label by key.
 pub type Names = HashMap<String, String>;
