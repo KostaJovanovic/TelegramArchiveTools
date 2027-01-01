@@ -487,6 +487,10 @@ impl State {
             return "Nothing selected".into();
         }
         let exports = if n == 1 { "export" } else { "exports" };
+        // Nothing counted yet: how many messages is not known at all.
+        if uncounted && total == 0 {
+            return format!("{n} {exports}");
+        }
         let at_least = if uncounted { "at least " } else { "" };
         format!("{n} {exports}, {at_least}{} messages", thousands(total))
     }
@@ -875,6 +879,10 @@ mod tests {
             state.selection_label(),
             "2 exports, at least 8,206 messages"
         );
+        for e in &mut state.entries {
+            e.messages = None;
+        }
+        assert_eq!(state.selection_label(), "2 exports", "none counted");
         state.select(Pick::None);
         assert_eq!(state.selection_label(), "Nothing selected");
     }

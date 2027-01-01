@@ -1048,13 +1048,16 @@ pub fn human_bytes(bytes: u64) -> String {
 /// The selection footer's wording.
 ///
 /// **Says *at least* N when any selected chat is uncounted**, because a blank
-/// count and a zero count look identical in the row.
+/// count and a zero count look identical in the row — and no number at all
+/// when nothing is counted.
 pub fn selection_label(selected: usize, total: i64, any_uncounted: bool) -> String {
     if selected == 0 {
         return "Nothing selected".into();
     }
     let chats = if selected == 1 { "chat" } else { "chats" };
-    if any_uncounted {
+    if any_uncounted && total == 0 {
+        format!("{selected} {chats}")
+    } else if any_uncounted {
         format!("{selected} {chats}, at least {} messages", thousands(total))
     } else {
         format!("{selected} {chats}, {} messages", thousands(total))
@@ -1376,6 +1379,7 @@ mod tests {
     fn the_footer_says_at_least_when_anything_is_uncounted() {
         assert_eq!(selection_label(0, 0, false), "Nothing selected");
         assert_eq!(selection_label(1, 12, false), "1 chat, 12 messages");
+        assert_eq!(selection_label(2, 0, true), "2 chats", "nothing counted");
         assert_eq!(selection_label(2, 6_643, false), "2 chats, 6,643 messages");
         assert_eq!(
             selection_label(2, 6_643, true),

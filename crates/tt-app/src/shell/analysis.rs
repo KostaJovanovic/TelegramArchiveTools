@@ -591,8 +591,8 @@ impl Analysis {
                 EmptyState::new(
                     "Choose an export",
                     Some(
-                        "A folder of result.json files, one of the exporter's databases, \
-                         or the folder it syncs them into. Paste a path above, press \
+                        "Choose the folder your chats were exported into, by this app or by \
+                         Telegram Desktop: paste its path above and press Enter, press \
                          Choose, or drop it on the window."
                             .into(),
                     ),
@@ -601,8 +601,9 @@ impl Analysis {
                 EmptyState::new(
                     "No exports here",
                     Some(
-                        "No result.json under it, and no .sqlite in it or in the folders \
-                         directly inside it."
+                        "This folder has no exported chats in it. Export one under Chats, or \
+                         choose another folder. An export is a folder with a result.json, \
+                         or a .sqlite database."
                             .into(),
                     ),
                 )
