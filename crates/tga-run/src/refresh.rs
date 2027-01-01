@@ -287,15 +287,16 @@ pub fn one(
 
     let mut warning = None;
     if digest {
-        let dir = folder.join("analysis");
         let stored = match &target.source {
             Source::Database(db) => crate::cli::Stored::open(db, &export),
             Source::Folder(_) => None,
         };
         let rows = crate::cli::digest_rows(&export, &people, stored.as_ref());
-        if let Err(e) =
-            tga_notes::write_digest(&rows, &dir).and_then(|_| tga_notes::write_brief(&dir))
-        {
+        let db = match &target.source {
+            Source::Database(db) => Some(db.as_path()),
+            Source::Folder(_) => None,
+        };
+        if let Err(e) = crate::cli::write_digest(&rows, &folder, db, &export) {
             warning = Some(format!("the digest could not be written: {e}"));
         }
     }

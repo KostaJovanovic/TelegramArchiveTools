@@ -79,6 +79,11 @@ pub struct Chat {
     /// The folder the export's own outputs go in: the database's folder, or
     /// the export folder.
     pub home: PathBuf,
+    /// The chat's id, as its database has it.
+    chat_id: Option<i64>,
+    /// Its database is not the only one in `home`, so what is written there
+    /// carries the chat's id ([`Chat::summary_path`]).
+    shared: bool,
     /// The chat's words ([`WORDS`]), for the model.
     pub words: Vec<tga_sum::Word>,
 }
@@ -220,6 +225,8 @@ impl Chat {
             None => path.to_path_buf(),
         };
         Ok(Chat {
+            chat_id: export.topics.iter().find_map(|t| t.chat_id),
+            shared: database.as_deref().is_some_and(shares_its_folder),
             export,
             people,
             stored,
@@ -230,6 +237,35 @@ impl Chat {
 
     pub fn title(&self) -> &str {
         &self.export.name
+    }
+
+    /// The file a summary of `options` is saved as: [`Options::path`], and
+    /// with another database in the folder, the chat's id after it — the two
+    /// chats' summaries of the same days had one name.
+    pub fn summary_path(&self, options: &Options) -> PathBuf {
+        tagged(options.path(&self.home, &self.topics()), self.tag())
+    }
+
+    /// The chat's id, when what is written beside its database carries it.
+    pub(crate) fn tag(&self) -> Option<i64> {
+        self.chat_id.filter(|_| self.shared)
+    }
+
+    /// The summary of `options` already saved, under either name: a database
+    /// may have been alone in its folder then and not now, or the other way
+    /// round. A plain name in a shared folder may be the other chat's, which
+    /// its first line says.
+    pub fn saved_summary(&self, options: &Options) -> Option<PathBuf> {
+        let plain = options.path(&self.home, &self.topics());
+        let own = tagged(plain.clone(), self.chat_id);
+        if own != plain && own.is_file() {
+            return Some(own);
+        }
+        let ours = || {
+            std::fs::read_to_string(&plain)
+                .is_ok_and(|t| t.starts_with(&format!("# {} · ", self.title())))
+        };
+        (plain.is_file() && (!self.shared || ours())).then_some(plain)
     }
 
     /// A forum, split into topics. Anything else has one.
@@ -736,6 +772,26 @@ impl Options {
     }
 }
 
+/// What comes before a chat's id at the end of a summary's name.
+const CHAT_TAG: &str = "_chat-";
+
+/// `path` with the chat's id at the end of its name, when there is one.
+pub(crate) fn tagged(path: PathBuf, chat_id: Option<i64>) -> PathBuf {
+    let Some(chat_id) = chat_id else { return path };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{stem}{CHAT_TAG}{chat_id}.md"))
+}
+
+/// Whether `db` is one of several databases loose in one folder.
+pub(crate) fn shares_its_folder(db: &Path) -> bool {
+    let home = crate::refresh::beside(db);
+    tga_db::find_all(&home)
+        .iter()
+        .filter(|p| p.parent() == Some(&home))
+        .count()
+        > 1
+}
+
 /// A topic's name made safe for a filename.
 fn slug(name: &str) -> String {
     let mut out = String::new();
@@ -856,8 +912,9 @@ pub struct Saved {
     pub modified: Option<std::time::SystemTime>,
 }
 
-/// Every summary saved beside an export, newest first.
-pub fn saved(home: &Path) -> Vec<Saved> {
+/// Every summary saved beside an export, newest first. One whose name says it
+/// is another chat's than `chat_id` is left out.
+pub fn saved(home: &Path, chat_id: Option<i64>) -> Vec<Saved> {
     let Ok(dir) = std::fs::read_dir(home.join("analysis").join("summaries")) else {
         return Vec::new();
     };
@@ -872,6 +929,13 @@ pub fn saved(home: &Path) -> Vec<Saved> {
                 .unwrap_or_default(),
             modified: path.metadata().and_then(|m| m.modified()).ok(),
             path,
+        })
+        .filter(|s| {
+            let of = s
+                .name
+                .rsplit_once(CHAT_TAG)
+                .and_then(|(_, id)| id.parse::<i64>().ok());
+            of.is_none() || chat_id.is_none() || of == chat_id
         })
         .collect();
     out.sort_by(|a, b| {
@@ -1090,7 +1154,7 @@ fn write(
     })
     .map_err(|e| e.to_string())?;
 
-    let path = options.path(&chat.home, &chat.topics());
+    let path = chat.summary_path(options);
     let written = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
     let document = document(chat.title(), &chat.topics(), options, &summary, &written);
     if let Some(dir) = path.parent() {
@@ -1842,7 +1906,7 @@ pub fn run(args: Vec<String>, models: &Path) -> Result<()> {
         },
     )?;
 
-    let path = out.unwrap_or_else(|| options.path(&chat.home, &chat.topics()));
+    let path = out.unwrap_or_else(|| chat.summary_path(&options));
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -2057,6 +2121,55 @@ mod tests {
             o.path(home, &chat.topics()).parent().unwrap(),
             Path::new("H").join("analysis").join("summaries")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_databases_in_one_folder_keep_their_summaries_apart() {
+        let dir = synthetic("shared");
+        let mut chat = Chat::open(&dir, None).unwrap();
+        let o = Options {
+            from: day("2025-01-02"),
+            to: day("2025-01-02"),
+            length: Length::Short,
+            lang: Lang::English,
+            by_topic: false,
+            topic: None,
+            after: None,
+        };
+        chat.chat_id = Some(7);
+        let plain = o.path(&dir, &chat.topics());
+        assert_eq!(chat.summary_path(&o), plain, "alone, as ever");
+        chat.shared = true;
+        let own = chat.summary_path(&o);
+        assert!(own.ends_with("2025-01-02_short_en_chat-7.md"), "{own:?}");
+
+        // Saved under the plain name: found when it is this chat's.
+        assert_eq!(chat.saved_summary(&o), None);
+        std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+        std::fs::write(&plain, "# Somebody else · 2025-01-02\n").unwrap();
+        assert_eq!(chat.saved_summary(&o), None);
+        std::fs::write(&plain, format!("# {} · 2025-01-02\n", chat.title())).unwrap();
+        assert_eq!(chat.saved_summary(&o), Some(plain.clone()));
+        std::fs::write(&own, "# x\n").unwrap();
+        assert_eq!(chat.saved_summary(&o), Some(own.clone()));
+        chat.shared = false;
+        assert_eq!(chat.saved_summary(&o), Some(own));
+        // The other chat's list has the plain one and not this chat's.
+        let names = |id| saved(&dir, Some(id)).len();
+        assert_eq!((names(7), names(8)), (2, 1));
+
+        // What sharing is: another database loose beside it, not one in a
+        // folder of its own below.
+        let root = dir.join("dbs");
+        std::fs::create_dir_all(root.join("B")).unwrap();
+        for f in ["A.sqlite", "B/B.sqlite"] {
+            std::fs::write(root.join(f), b"").unwrap();
+        }
+        assert!(!shares_its_folder(&root.join("A.sqlite")));
+        std::fs::write(root.join("C.sqlite"), b"").unwrap();
+        assert!(shares_its_folder(&root.join("A.sqlite")));
+        assert!(!shares_its_folder(&root.join("B").join("B.sqlite")));
         let _ = std::fs::remove_dir_all(dir);
     }
 

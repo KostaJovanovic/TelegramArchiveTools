@@ -617,9 +617,8 @@ impl SummariesState {
             // A summary of exactly these options already on disk is shown at
             // once — unless one is being written, which is what is shown.
             if self.job.is_none() {
-                if let Some(home) = self.picked.as_ref().map(|p| p.home.clone()) {
-                    let path = options.path(&home, &chat.topics());
-                    if path.is_file() && self.shown.as_ref() != Some(&path) {
+                if let Some(path) = chat.saved_summary(&options) {
+                    if self.shown.as_ref() != Some(&path) {
                         self.show_file(&path);
                     }
                 }
@@ -644,7 +643,7 @@ impl SummariesState {
         {
             return;
         }
-        self.saved = run::saved(&picked.home);
+        self.saved = run::saved(&picked.home, picked.chat_id);
         self.reading = Some(run::load(
             picked.path.clone(),
             picked.chat_id.map(|id| id.to_string()),
@@ -849,7 +848,7 @@ impl SummariesState {
                         }
                         self.shown = Some(f.path);
                         if let Some(p) = &self.picked {
-                            self.saved = run::saved(&p.home);
+                            self.saved = run::saved(&p.home, p.chat_id);
                         }
                     }
                     Err(e) if e == "cancelled" => self.status = "Stopped".into(),

@@ -486,6 +486,9 @@ struct Prepared {
     rows: Vec<tga_notes::Row>,
     from: NaiveDate,
     to: NaiveDate,
+    /// The chat's id, when its summary's name has to carry it
+    /// ([`Chat::tag`]).
+    tag: Option<i64>,
     /// The chat's last 24 hours: what was sent after this.
     after: Option<i64>,
     unread_photos: usize,
@@ -614,7 +617,7 @@ fn run(
             topic: None,
             after: p.after,
         };
-        let path = saved.path(&p.home, &p.topics);
+        let path = summary::tagged(saved.path(&p.home, &p.topics), p.tag);
         let document = summary::document(
             &p.title,
             &p.topics,
@@ -860,6 +863,7 @@ fn finish(
         topics: chat.topics(),
         forum: chat.forum(),
         home: group.home.clone(),
+        tag: chat.tag(),
         rows,
         from,
         to,

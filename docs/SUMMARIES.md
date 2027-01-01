@@ -416,9 +416,10 @@ view now opens on **Catch up**, and the single-chat form is its second page,
   days* both follow the box on both pages; *Since last* and *Dates* ignore it
   and grey it out. Ticked, Catch up picks chats by news since the last
   catch-up (as for *Since last*) and, when it saves, moves the bookmark if the
-  span holds everything added since it; a chat never caught up is picked if its own span has anything. Unticked, the span
-  is the calendar's (`summary::clock_hours`, `Days::window(today)`): chats are
-  picked by whether they said anything in it, and the bookmark stays put.
+  span holds everything added since it; a chat never caught up is picked if
+  its own span has anything. Unticked, the span is the calendar's
+  (`summary::clock_hours`, `Days::window(today)`): chats are picked by whether
+  they said anything in it, and the bookmark stays put.
 
 ## Decided (2026-10-14)
 
@@ -455,6 +456,10 @@ view now opens on **Catch up**, and the single-chat form is its second page,
 - Text streams in as the final call writes it. A citation `[#id]` opens the
   Viewer on that message (`viewer_open(db, Some(id))`); ids outside the range are
   dropped before display.
+- Two databases loose in one folder share its `analysis`, so there a summary's
+  name ends in its chat's id (`…_chat-<id>.md`, `Chat::summary_path`). One
+  saved before that under the plain name is still found, by the chat its
+  header names.
 - **Save** writes `<chat folder>\analysis\summaries\<from>_<to>_<mode>.md`, with a
   header: chat, range, scope, length, language, model file, message count, when
   written. Opening a range already saved shows it at once, with **Redo**.
