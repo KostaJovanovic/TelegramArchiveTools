@@ -25,7 +25,7 @@ use tga_run::job::{self, Counted, Request, Wake};
 use tga_run::open;
 use tga_run::people::Tally;
 use tga_run::refresh::{self, Source};
-use tga_run::state::{Mark, Pick, Show, Sort, State};
+use tga_run::state::{Mark, Outcome, Pick, Show, Sort, State};
 use tgx_ui::components::{
     action, badge, button, field, figure, meta, row, rule, text, tick_mark, EmptyState, GUTTER,
 };
@@ -196,18 +196,25 @@ impl Analysis {
         let Some(rx) = &self.people_count else {
             return;
         };
-        for tally in rx.try_iter().collect::<Vec<_>>() {
-            match tally {
-                Tally::Read { done, of } => {
+        loop {
+            match rx.try_recv() {
+                Ok(Tally::Read { done, of }) => {
                     self.people.working = Some(format!("reading {done} of {of} exports"));
                 }
-                Tally::Done(list) => {
+                Ok(Tally::Done(list)) => {
                     self.people.set(list);
-                    self.people_count = None;
-                    return;
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                // Gone without its list: it crashed.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.people.working = None;
+                    self.state.status = format!("Counting people failed: {LOST}");
+                    break;
                 }
             }
         }
+        self.people_count = None;
     }
 
     /// Re-read the folder in the field, and send whatever is new off to be
@@ -369,9 +376,18 @@ impl Analysis {
         let Some(run) = &self.run else {
             return;
         };
-        let batch: Vec<job::Progress> = run.events.try_iter().collect();
+        let mut batch = Vec::new();
+        let hung_up = loop {
+            match run.events.try_recv() {
+                Ok(event) => batch.push(event),
+                Err(e) => break e == std::sync::mpsc::TryRecvError::Disconnected,
+            }
+        };
         for event in batch {
             self.state.apply(event);
+        }
+        if hung_up && self.state.running {
+            end_lost_run(&mut self.state);
         }
         if !self.state.running {
             // The worker is finished with; dropping the receiver is what lets a
@@ -860,6 +876,32 @@ impl Analysis {
     }
 }
 
+/// What is said of a worker that went without an ending.
+const LOST: &str = "it stopped unexpectedly. The log says why";
+
+/// The run's worker hung up without `Finished` — it crashed — so the rows it
+/// was reading failed and the run is over. Left alone, the view said "Making
+/// reports" until the window was restarted.
+fn end_lost_run(state: &mut State) {
+    let mut lost: Vec<PathBuf> = state
+        .entries
+        .iter()
+        .filter(|e| e.outcome == Outcome::Running)
+        .map(|e| e.target.path().to_path_buf())
+        .collect();
+    // The combined report, or a chat that is no row here.
+    if lost.is_empty() {
+        lost.push(state.root.clone().unwrap_or_default());
+    }
+    for path in lost {
+        state.apply(job::Progress::Failed {
+            path,
+            error: LOST.into(),
+        });
+    }
+    state.apply(job::Progress::Finished { stopped: true });
+}
+
 /// Take a chat out of the saved list in `dir` and show what is left; a
 /// failure goes to `status`. Both People screens' Remove.
 ///
@@ -943,6 +985,17 @@ mod tests {
                 "{name} has drifted from the report's stylesheet"
             );
         }
+    }
+
+    #[test]
+    fn a_run_whose_worker_crashed_ends_as_a_failure() {
+        let mut state = super::State {
+            running: true,
+            ..Default::default()
+        };
+        super::end_lost_run(&mut state);
+        assert!(!state.running);
+        assert!(state.status.contains("1 failed"), "{}", state.status);
     }
 
     #[test]
