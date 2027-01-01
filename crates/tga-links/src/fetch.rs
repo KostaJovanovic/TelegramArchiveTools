@@ -6,20 +6,24 @@
 //!
 //! **Never this machine or its network.** A message can link anything,
 //! `http://127.0.0.1:8080` — the model server — or a router's page included.
-//! Every hop is checked before it is requested ([`public`]): an address that
-//! is loopback, private, link-local or otherwise not on the internet is not
-//! fetched, and redirects are followed here, one at a time, so a public page
-//! cannot redirect into the local network either.
+//! Every hop is checked before it is requested ([`allowed`]), and a name's
+//! addresses as they are connected to ([`PublicOnly`]): one that is loopback,
+//! private, link-local or otherwise not on the internet is not fetched.
+//! Redirects are followed here, one at a time, so a public page cannot
+//! redirect into the local network either, nor to a kind of link that is
+//! never fetched (a Telegram invite, a meeting, a payment).
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
-use crate::find::{within, Kind, Link};
+use crate::find::{kind_of, strip_host, within, Kind, Link};
 use crate::page;
 use crate::{Card, Status};
 
@@ -92,17 +96,18 @@ impl Fetcher {
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .timeout_global(Some(TIMEOUT))
-            // Followed here, hop by hop, each checked by `public`.
+            // Followed here, hop by hop, each checked by `allowed`.
             .max_redirects(0)
+            // A proxy would look the name up itself, past `PublicOnly`.
+            .proxy(None)
             .http_status_as_error(false)
             .user_agent(UA)
-            .build()
-            .into();
+            .build();
         Fetcher {
-            agent,
+            agent: ureq::Agent::with_parts(config, DefaultConnector::default(), PublicOnly),
             lang: lang.map(|l| format!("{l},en;q=0.7")),
             hosts: Mutex::new(HashMap::new()),
             read_doc,
@@ -218,7 +223,7 @@ impl Fetcher {
         let mut at = Url::parse(url).map_err(|_| failed(Status::Failed, "not an address"))?;
         let mut hops = 0;
         let mut response = loop {
-            public(&at)?;
+            allowed(&at)?;
             let mut req = self.agent.get(at.as_str());
             if let Some(lang) = &self.lang {
                 req = req.header("Accept-Language", lang);
@@ -505,6 +510,7 @@ fn stem(name: &str) -> String {
 
 fn transport(e: ureq::Error) -> Failed {
     let why = match e {
+        ureq::Error::Other(e) if e.is::<NotPublic>() => return private(),
         ureq::Error::Timeout(_) => "timeout".to_string(),
         ureq::Error::HostNotFound => "host not found".to_string(),
         ureq::Error::ConnectionFailed => "connection failed".to_string(),
@@ -516,16 +522,62 @@ fn transport(e: ureq::Error) -> Failed {
     failed(Status::Failed, why)
 }
 
-/// Whether `url` is on the internet, and not this machine or its network.
-/// A name is resolved first, and every address it gives must be public.
-pub(crate) fn public(url: &Url) -> Result<(), Failed> {
-    let private = || failed(Status::Skip, "not on the internet");
+fn private() -> Failed {
+    failed(Status::Skip, "not on the internet")
+}
+
+/// Every address `ureq` connects to, looked up and checked in one step: a
+/// name asked about twice can answer a public address to the check and
+/// `127.0.0.1` to the connection.
+#[derive(Debug)]
+struct PublicOnly;
+
+/// A name that answered with an address that is not on the internet.
+#[derive(Debug)]
+struct NotPublic;
+
+impl std::fmt::Display for NotPublic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not on the internet")
+    }
+}
+
+impl std::error::Error for NotPublic {}
+
+impl Resolver for PublicOnly {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let addrs = DefaultResolver::default()
+            .resolve(uri, config, timeout)
+            .map_err(|e| match e {
+                ureq::Error::Io(_) => ureq::Error::HostNotFound,
+                e => e,
+            })?;
+        if addrs.iter().all(|a| global(a.ip())) {
+            Ok(addrs)
+        } else {
+            Err(ureq::Error::Other(Box::new(NotPublic)))
+        }
+    }
+}
+
+/// Whether `url` may be requested, as far as it says itself: not a kind that
+/// is never fetched, and not this machine or its network. What a name
+/// resolves to is [`PublicOnly`]'s to check.
+fn allowed(url: &Url) -> Result<(), Failed> {
     match url.host() {
         Some(url::Host::Ipv4(ip)) if !global(IpAddr::V4(ip)) => Err(private()),
         Some(url::Host::Ipv6(ip)) if !global(IpAddr::V6(ip)) => Err(private()),
         Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => Ok(()),
         Some(url::Host::Domain(name)) => {
-            let name = name.to_ascii_lowercase();
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            if !kind_of(strip_host(&name)).fetched() {
+                return Err(failed(Status::Skip, "nothing to read"));
+            }
             const LOCAL: [&str; 6] = [
                 "localhost",
                 "local",
@@ -535,17 +587,6 @@ pub(crate) fn public(url: &Url) -> Result<(), Failed> {
                 "intranet",
             ];
             if !name.contains('.') || LOCAL.iter().any(|l| within(&name, l)) {
-                return Err(private());
-            }
-            let port = url.port_or_known_default().unwrap_or(443);
-            let addrs: Vec<_> = (name.as_str(), port)
-                .to_socket_addrs()
-                .map_err(|_| failed(Status::Failed, "host not found"))?
-                .collect();
-            if addrs.is_empty() {
-                return Err(failed(Status::Failed, "host not found"));
-            }
-            if addrs.iter().any(|a| !global(a.ip())) {
                 return Err(private());
             }
             Ok(())
@@ -563,7 +604,17 @@ fn global(ip: IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return global_v4(v4);
             }
-            let first = v6.segments()[0];
+            let s = v6.segments();
+            let inner = |a: u16, b: u16| Ipv4Addr::from((u32::from(a) << 16) | u32::from(b));
+            // An IPv4 address carried inside: by a translator
+            // (`64:ff9b::/96`), by 6to4 (`2002::/16`).
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                return global_v4(inner(s[6], s[7]));
+            }
+            if s[0] == 0x2002 {
+                return global_v4(inner(s[1], s[2]));
+            }
+            let first = s[0];
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || (first & 0xfe00) == 0xfc00
@@ -602,11 +653,63 @@ mod tests {
             "http://100.64.0.1/",
             "http://printer.local/",
             "http://router/",
+            "http://printer.local./",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[64:ff9b::c0a8:101]/",
+            "http://[2002:7f00:1::]/",
+            "http://[2002:a00:5::1]/",
         ] {
-            let e = public(&Url::parse(u).unwrap()).unwrap_err();
+            let e = allowed(&Url::parse(u).unwrap()).unwrap_err();
             assert_eq!(e.status, Status::Skip, "{u}");
         }
-        assert!(public(&Url::parse("http://93.184.215.14/").unwrap()).is_ok());
+        for u in [
+            "http://93.184.215.14/",
+            "http://[64:ff9b::5db8:d70e]/",
+            "http://[2002:5db8:d70e::1]/",
+        ] {
+            assert!(allowed(&Url::parse(u).unwrap()).is_ok(), "{u}");
+        }
+    }
+
+    /// Every hop goes through `allowed`, so a redirect to one of these ends
+    /// there; the wrapper's is the case that needs no server to show.
+    #[test]
+    fn a_link_that_leads_to_an_invite_a_meeting_or_a_payment_stops_there() {
+        for u in [
+            "https://t.me/+invite",
+            "https://www.t.me/+invite",
+            "https://t.me./+invite",
+            "https://us02web.zoom.us/j/1",
+            "https://paypal.me/x",
+        ] {
+            let e = allowed(&Url::parse(u).unwrap()).unwrap_err();
+            assert_eq!(
+                (e.status, e.why.as_str()),
+                (Status::Skip, "nothing to read")
+            );
+        }
+        let f = Fetcher::new(None, Box::new(|_, _| String::new()));
+        let wrapped = crate::find::link("https://google.com/url?q=https://t.me/%2Binvite").unwrap();
+        assert_eq!(wrapped.kind, Kind::Page);
+        assert_eq!(f.fetch(&wrapped).status, Status::Skip);
+    }
+
+    /// The name's own addresses are checked where they are connected to:
+    /// this asks the agent itself, past `allowed`, for a name every machine
+    /// answers with its own address.
+    #[test]
+    fn a_name_that_answers_with_this_machine_is_never_connected_to() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let f = Fetcher::new(None, Box::new(|_, _| String::new()));
+        let e = f
+            .agent
+            .get(format!("http://localhost:{port}/"))
+            .call()
+            .unwrap_err();
+        assert_eq!(transport(e).status, Status::Skip);
+        assert!(server.accept().is_err(), "nothing connected");
     }
 
     #[test]
