@@ -1176,6 +1176,29 @@ fn an_answer_to_a_search_nobody_is_asking_any_more_is_dropped() {
 }
 
 #[test]
+fn a_search_still_running_when_the_chat_changes_is_forgotten() {
+    let mut s = viewing(&db(1, "Dev"), vec![message(1, false, 1)]);
+    s.viewer.query = "rok".into();
+    s.viewer_search();
+    assert!(s.viewer.asked.is_some());
+    s.viewer_open(db(2, "Mum"), None);
+    s.apply(Event::Viewer(tgx_viewer::Reply::Hits {
+        needle: "rok".into(),
+        scope: Some(1),
+        found: Ok(Box::new(tgx_viewer::search::Found {
+            chats: vec![tgx_viewer::search::ChatHits {
+                chat_id: 1,
+                title: "Dev".into(),
+                path: db(1, "Dev").path,
+                hits: vec![hit(1)],
+            }],
+            unreadable: vec![],
+        })),
+    }));
+    assert!(s.viewer.hits.is_empty(), "Dev's hits are not Mum's");
+}
+
+#[test]
 fn a_hit_in_another_database_opens_that_chat_at_that_message() {
     let (a, b) = (db(1, "A"), db(2, "B"));
     let mut s = viewing(&a, vec![message(1, false, 1)]);

@@ -1178,6 +1178,8 @@ impl Viewer {
             // Another chat's hits, topics and pictures mean nothing in this
             // one — a picture is keyed by message id, and ids repeat.
             self.set_hits(Vec::new());
+            // Nor does an answer still on its way: its ids are the old chat's.
+            self.asked = None;
             self.topic = None;
             self.topics.clear();
             self.topic_names.clear();
