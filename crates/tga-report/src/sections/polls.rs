@@ -99,7 +99,7 @@ pub fn polls(stats: &Stats) -> String {
                 question.push_str(" <span class=\"muted\">(closed)</span>");
             }
             vec![
-                esc(&pretty_when(&row.date)),
+                sorts_as(&row.date, &pretty_when(&row.date)),
                 short(&row.name, 24),
                 question,
                 answers(row),

@@ -118,7 +118,7 @@ pub fn between(stats: &Stats) -> String {
                 format!("{hour:02}:00"),
                 thousands(*n),
                 if *n >= floor {
-                    duration(*median as f64)
+                    sorts_as(median, &duration(*median as f64))
                 } else {
                     "&#8212;".to_string()
                 },
@@ -236,7 +236,7 @@ pub fn between(stats: &Stats) -> String {
             vec![
                 short(&row.name, 30),
                 thousands(row.messages),
-                esc(&pretty_date(&row.last)),
+                sorts_as(&row.last, &pretty_date(&row.last)),
                 thousands(row.dormant_days),
                 esc(&row.status),
             ]
@@ -343,7 +343,7 @@ pub fn between(stats: &Stats) -> String {
                 + &data_view(
                     "Answer times, as numbers",
                     &table_all(
-                        &[("Hour", false), ("Replies", true), ("Median", false)],
+                        &[("Hour", false), ("Replies", true), ("Median", true)],
                         &answer_rows,
                     )
                 )),

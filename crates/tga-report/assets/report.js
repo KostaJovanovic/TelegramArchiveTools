@@ -165,15 +165,17 @@
   var SHOWN=7;
   var ptable=document.querySelector('.people-table');
   var prows=ptable?Array.prototype.slice.call(ptable.tBodies[0].rows):[];
-  var phay=prows.map(function(r){return (r.textContent||'').toLowerCase();});
+  /* Kept on the row, because a sort reorders them: looking each one up in a
+     list again made every keystroke rows times rows. */
+  prows.forEach(function(r){r._hay=(r.textContent||'').toLowerCase();});
   var filter='all',all=false,query='';
   var more=document.getElementById('people-more');
   function applyPeople(){
     if(!ptable)return 0;
     var rows=ptable.tBodies[0].rows,shown=0,hits=0;
     for(var i=0;i<rows.length;i++){
-      var r=rows[i],at=prows.indexOf(r);
-      var ok=(filter==='all'||r.classList.contains(filter))&&(!query||phay[at].indexOf(query)!==-1);
+      var r=rows[i];
+      var ok=(filter==='all'||r.classList.contains(filter))&&(!query||r._hay.indexOf(query)!==-1);
       r.classList.toggle('off',!ok);
       if(ok){hits++;r.classList.toggle('overflow',!all&&!query&&shown>=SHOWN);shown++;}
       else r.classList.remove('overflow');
@@ -229,7 +231,8 @@
 
   /* -- sorting ----------------------------------------------------------- */
   function cellValue(cell,numeric){
-    var v=cell.getAttribute('data-v');
+    var at=cell.hasAttribute('data-v')?cell:cell.querySelector('[data-v]');
+    var v=at?at.getAttribute('data-v'):null;
     if(v===null)v=cell.textContent||'';
     if(!numeric)return v.toLowerCase();
     var n=parseFloat(v.replace(/[^0-9.\-]/g,''));

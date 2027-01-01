@@ -330,8 +330,8 @@ fn the_golden_exercises_the_cases_it_was_built_for() {
             "Bob &amp; Co &lt;the second&gt; &amp; Person 4",
         ),
         ("both directions of a pair", "13 \u{2194} 10"),
-        ("an hour that met the floor", "<td data-l=\"Median\">2 min</td>"),
-        ("an hour that did not", "<td data-l=\"Median\">&#8212;</td>"),
+        ("an hour that met the floor", "<td class=\"n\" data-l=\"Median\"><span data-v=\""),
+        ("an hour that did not", "<td class=\"n\" data-l=\"Median\">&#8212;</td>"),
         ("the chain-length buckets", " chains\""),
         ("the month-over-month chart", "<h3>Who came back</h3>"),
         // Nine months of real archive reaches both of these. The old fixture

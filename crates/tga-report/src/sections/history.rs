@@ -107,7 +107,13 @@ pub fn history(stats: &Stats) -> String {
     let rows: Vec<Vec<String>> = h
         .events
         .iter()
-        .map(|e| vec![esc(&pretty_when(&e.date)), short(&e.name, 24), what(e)])
+        .map(|e| {
+            vec![
+                sorts_as(&e.date, &pretty_when(&e.date)),
+                short(&e.name, 24),
+                what(e),
+            ]
+        })
         .collect();
     let cut = if h.shown < h.total {
         format!(

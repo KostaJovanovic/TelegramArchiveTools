@@ -77,7 +77,7 @@ pub fn voice(stats: &Stats) -> String {
                 short(&p.name, 26),
                 thousands(p.voice_notes),
                 thousands(p.video_notes),
-                esc(&duration(p.seconds as f64)),
+                sorts_as(p.seconds, &duration(p.seconds as f64)),
                 pct(p.share),
             ]
         })

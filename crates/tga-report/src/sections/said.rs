@@ -47,7 +47,7 @@ pub fn said(stats: &Stats) -> String {
                     esc(&k.label),
                     thousands(k.sent),
                     thousands(k.saved),
-                    esc(&human_bytes(k.bytes)),
+                    sorts_as(k.bytes, &human_bytes(k.bytes)),
                 ]
             })
             .collect();
