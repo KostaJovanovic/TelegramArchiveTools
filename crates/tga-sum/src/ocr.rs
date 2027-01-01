@@ -323,7 +323,7 @@ fn base64(bytes: &[u8]) -> String {
 /// the stored file's id, or a folder export's path and size), so a different
 /// OCR reads everything again and a re-synced chat reads nothing twice.
 pub struct Readings {
-    path: Option<PathBuf>,
+    path: PathBuf,
     map: HashMap<String, String>,
 }
 
@@ -341,16 +341,8 @@ impl Readings {
             })
             .unwrap_or_default();
         Readings {
-            path: Some(path.to_path_buf()),
+            path: path.to_path_buf(),
             map,
-        }
-    }
-
-    /// Keep nothing.
-    pub fn none() -> Self {
-        Readings {
-            path: None,
-            map: HashMap::new(),
         }
     }
 
@@ -370,8 +362,7 @@ impl Readings {
     /// holds every reading in the chat. A cache that cannot be written is a
     /// slower next run, not a failure of this one.
     pub fn save(&self) {
-        let Some(path) = &self.path else { return };
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let mut keys: Vec<&String> = self.map.keys().collect();
@@ -380,7 +371,7 @@ impl Readings {
         for k in keys {
             o.insert(k.clone(), Value::String(self.map[k].clone()));
         }
-        let _ = crate::cache::replace(path, &Value::Object(o).to_string());
+        let _ = crate::cache::replace(&self.path, &Value::Object(o).to_string());
     }
 }
 

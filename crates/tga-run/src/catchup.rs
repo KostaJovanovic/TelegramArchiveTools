@@ -183,7 +183,8 @@ fn set_bookmark(home: &Path, chat_id: i64, through: i64) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let text = serde_json::to_string_pretty(&Value::Object(all)).unwrap_or_default();
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    // Every chat's bookmark is in this one file: whole, or as it was.
+    tga_sum::cache::replace(&path, &text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 // -- what is new ---------------------------------------------------------------
@@ -876,9 +877,9 @@ fn write_record(
         "days": describe(options.days, options.from_last),
         "cards": cards,
     });
-    std::fs::write(
+    tga_sum::cache::replace(
         &path,
-        serde_json::to_string_pretty(&body).unwrap_or_default(),
+        &serde_json::to_string_pretty(&body).unwrap_or_default(),
     )
     .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)

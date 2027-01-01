@@ -464,14 +464,6 @@ impl Summary {
         }
         out.join("\n\n")
     }
-
-    /// Every message id the text cites.
-    pub fn cited(&self) -> Vec<i64> {
-        self.sections
-            .iter()
-            .flat_map(|s| cite::cited(&s.text))
-            .collect()
-    }
 }
 
 /// A sections summary under a topic heading: its own `## ` headings go one
@@ -2339,7 +2331,6 @@ mod tests {
             s.body(),
             "Overall.\n\n## Media\n\n### Decisions\n- x [#1]\n\n*Other topics:* Legal (2)."
         );
-        assert_eq!(s.cited(), vec![1]);
     }
 
     #[test]

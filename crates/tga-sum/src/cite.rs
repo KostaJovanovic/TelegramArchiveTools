@@ -249,22 +249,6 @@ fn citing(text: &str) -> &str {
     &text[..end]
 }
 
-/// Every id cited in `text`, in order, repeats kept. Read from text that has
-/// been through [`clean`], so a citation is the `[#…]` it wrote, and a bare
-/// bracket left over is not one.
-pub fn cited(text: &str) -> Vec<i64> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        let from = &rest[open..];
-        if let Some((ids, true)) = from.find(']').and_then(|close| parse(&from[1..close])) {
-            out.extend(ids);
-        }
-        rest = &from[1..];
-    }
-    out
-}
-
 /// [`clean`], a piece at a time.
 pub struct Filter<'a> {
     known: &'a HashSet<i64>,
@@ -530,11 +514,6 @@ mod tests {
             "Tačka #1, {x}, [<b], [2022]."
         );
         assert_eq!(fix("Godina [2022, 88800]."), "Godina [2022, 88800].");
-    }
-
-    #[test]
-    fn cited_ids_are_found_in_order() {
-        assert_eq!(cited("a [#3] b [#1, #2] [photo] [2022]"), vec![3, 1, 2]);
     }
 
     /// **The model drops the `#`.** `[10, 11]` was passed through unchecked
