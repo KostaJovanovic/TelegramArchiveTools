@@ -118,9 +118,11 @@ Stated rather than hidden. None of these is a defect being ignored.
   every other key on a message is whatever the build that first saw it wrote. A
   new extension key does not appear on old rows either. Correcting an archive
   in place would need a re-import path; there is none.
-- **A media replacement on an edited message is not picked up.** The media keys
+- **A media replacement on an edited message does not show.** The media keys
   are outside the volatile list, so the archive keeps the file the message
-  carried when it was first seen. The one exception is a stored `"(File …"`
+  carried when it was first seen. The replacement's bytes are stored and linked
+  to the message under a role of their own (`photo:photos:123`), which no screen
+  labels yet. The one exception is a stored `"(File …"`
   placeholder, which records a refusal to fetch rather than a fact about the
   message, and is replaced once a run does fetch the file.
 - **A sync only backfills files on messages it re-reads.** Raising the size

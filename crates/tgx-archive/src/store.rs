@@ -137,6 +137,18 @@ CREATE TABLE IF NOT EXISTS userpics (chat_id INTEGER NOT NULL, peer TEXT NOT NUL
 /// The `blobs.kind` a profile picture is stored under.
 pub const USERPIC_KIND: &str = "userpics";
 
+/// The links of `src` whose role in this file is another file's, filed under a
+/// role of their own as [`Store::link_media`] would. Run after the plain copy,
+/// which leaves those out; without them their bytes come across unreachable.
+const OTHER_FILES: &str = "\
+INSERT OR IGNORE INTO main.media (chat_id, message_id, role, file_id, kind, path)
+SELECT s.chat_id, s.message_id, s.role || ':' || s.kind || ':' || s.file_id,
+       s.file_id, s.kind, s.path
+  FROM src.media s
+ WHERE s.chat_id = ?1 AND NOT EXISTS
+       (SELECT 1 FROM main.media m WHERE m.chat_id = s.chat_id AND m.message_id = s.message_id
+           AND m.file_id = s.file_id AND m.kind = s.kind)";
+
 const SCHEMA: &str = "\
 CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL, type TEXT NOT NULL,
                     first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL);
@@ -1225,8 +1237,9 @@ impl Store {
     /// deletions it alone saw, and changes nothing the newer file holds. Only
     /// the blobs the chat's own media rows point at come across.
     ///
-    /// Returns how many of the chat's messages in `src` this file still lacks
-    /// afterwards — 0, or the copy did not do what it says.
+    /// Returns how many of the chat's messages, media links and files in `src`
+    /// this file still lacks afterwards — 0, or the copy did not do what it
+    /// says.
     pub async fn split_from(&self, src: &Path, chat_id: i64) -> Result<i64, Error> {
         let src = src.to_string_lossy().into_owned();
         self.conn
@@ -1238,17 +1251,7 @@ impl Store {
         }
         let lacking = async {
             copied?;
-            let row = self
-                .row(
-                    "SELECT COUNT(*) FROM src.messages s WHERE s.chat_id = ?1 AND NOT EXISTS
-                       (SELECT 1 FROM main.messages m WHERE m.chat_id = s.chat_id AND m.id = s.id)",
-                    params![chat_id],
-                )
-                .await?;
-            Ok::<i64, Error>(match row {
-                Some(r) => r.get::<i64>(0)?,
-                None => 0,
-            })
+            self.lacking_from_src(chat_id).await
         }
         .await;
         // Detached whatever happened above: a file left attached would be
@@ -1265,6 +1268,7 @@ impl Store {
             "INSERT OR IGNORE INTO main.messages SELECT * FROM src.messages WHERE chat_id = ?1",
             "INSERT OR IGNORE INTO main.versions SELECT * FROM src.versions WHERE chat_id = ?1",
             "INSERT OR IGNORE INTO main.media SELECT * FROM src.media WHERE chat_id = ?1",
+            OTHER_FILES,
             "INSERT OR IGNORE INTO main.participants
                     SELECT * FROM src.participants WHERE chat_id = ?1",
             // Not the id: this file numbers its own runs. A run already here
@@ -1576,6 +1580,7 @@ impl Store {
             "INSERT OR IGNORE INTO main.chats SELECT * FROM src.chats WHERE id = ?1",
             "INSERT OR IGNORE INTO main.topics SELECT * FROM src.topics WHERE chat_id = ?1",
             "INSERT OR IGNORE INTO main.media SELECT * FROM src.media WHERE chat_id = ?1",
+            OTHER_FILES,
             "INSERT OR IGNORE INTO main.participants
                     SELECT * FROM src.participants WHERE chat_id = ?1",
             "INSERT OR IGNORE INTO main.blobs SELECT * FROM src.blobs
@@ -1671,7 +1676,8 @@ impl Store {
                       (SELECT 1 FROM main.messages m WHERE m.chat_id = s.chat_id AND m.id = s.id))
                  + (SELECT COUNT(*) FROM src.media s WHERE s.chat_id = ?1 AND NOT EXISTS
                       (SELECT 1 FROM main.media m WHERE m.chat_id = s.chat_id
-                          AND m.message_id = s.message_id AND m.role = s.role))
+                          AND m.message_id = s.message_id
+                          AND m.file_id = s.file_id AND m.kind = s.kind))
                  + (SELECT COUNT(*) FROM src.blobs b
                      WHERE (b.file_id, b.kind) IN (SELECT file_id, kind FROM src.media WHERE chat_id = ?1)
                        AND NOT EXISTS (SELECT 1 FROM main.blobs m
@@ -2025,8 +2031,16 @@ impl Store {
         Ok(())
     }
 
-    /// Point a message at a blob. `path` is the name the folder export used, or
-    /// would have used, and is informational.
+    /// Point a message at a file, whether or not its bytes are here yet: a
+    /// link with no blob behind it reads back with no size. `path` is the name
+    /// the folder export used, or would have used, and is informational.
+    ///
+    /// **The file first seen keeps the role.** An edit that swaps the photo
+    /// must not detach the one the payload still describes, so once a linked
+    /// file's bytes are stored another file is linked beside it, under a role
+    /// of its own (`photo:photos:123`; readers look for `photo` and `file`).
+    /// Linking the same file again changes nothing, its path included: a later
+    /// run numbers its names afresh, and the payload keeps the first.
     pub async fn link_media(
         &self,
         chat_id: i64,
@@ -2036,6 +2050,23 @@ impl Store {
         kind: &str,
         path: &str,
     ) -> Result<(), Error> {
+        let linked = self
+            .row(
+                "SELECT m.file_id = ?4 AND m.kind = ?5, EXISTS
+                        (SELECT 1 FROM blobs b WHERE b.file_id = m.file_id AND b.kind = m.kind)
+                   FROM media m WHERE m.chat_id = ?1 AND m.message_id = ?2 AND m.role = ?3",
+                params![chat_id, message_id, role, file_id, kind],
+            )
+            .await?;
+        let mut role = role.to_string();
+        if let Some(row) = linked {
+            if row.get::<i64>(0)? != 0 {
+                return Ok(());
+            }
+            if row.get::<i64>(1)? != 0 {
+                role = format!("{role}:{kind}:{file_id}");
+            }
+        }
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO media (chat_id, message_id, role, file_id, kind, path)
@@ -2735,6 +2766,80 @@ mod tests {
         s.merge(1, 10, None, &msg(10, "x"), 200).await.unwrap();
         assert_eq!(s.get(1, 10).await.unwrap().unwrap().topic_id, 4242);
         assert_eq!(s.messages_of(1, 4242).await.unwrap().len(), 1);
+    }
+
+    /// `(role, file_id, bytes are here)` of message 10.
+    async fn links(s: &Store) -> Vec<(String, i64, bool)> {
+        let of = s.media_of(1, 10).await.unwrap();
+        of.into_iter()
+            .map(|m| (m.role, m.file_id, m.size.is_some()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_swaps_the_photo_keeps_the_first_one_linked() {
+        let s = store("swap").await;
+        let link = |file: i64, path: &'static str| {
+            let s = &s;
+            async move { s.link_media(1, 10, "photo", file, "photos", path).await }
+        };
+        // No bytes yet: the link says so, and another file may take its place.
+        link(70, "photos/a.jpg").await.unwrap();
+        assert_eq!(links(&s).await, vec![("photo".into(), 70, false)]);
+        link(71, "photos/b.jpg").await.unwrap();
+        s.put_blob(71, "photos", "image/jpeg", None, b"b", 1)
+            .await
+            .unwrap();
+        // The same file again, under a later run's name.
+        link(71, "photos/c.jpg").await.unwrap();
+        assert_eq!(s.media_of(1, 10).await.unwrap()[0].path, "photos/b.jpg");
+        // The photo is swapped: both stay, the first under `photo`.
+        link(72, "photos/d.jpg").await.unwrap();
+        link(72, "photos/d.jpg").await.unwrap();
+        assert_eq!(
+            links(&s).await,
+            vec![
+                ("photo".into(), 71, true),
+                ("photo:photos:72".into(), 72, false)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_files_linked_to_one_message_both_come_across() {
+        // This file met the message after its photo was swapped.
+        let old_path = tmp("swap-old");
+        let old = Store::open(&old_path).await.unwrap();
+        for (split, name) in [(false, "swap-absorb"), (true, "swap-split")] {
+            let s = store(name).await;
+            for (store, file) in [(&old, 71), (&s, 72)] {
+                store.merge(1, 10, None, &msg(10, "x"), 1).await.unwrap();
+                store
+                    .put_blob(file, "photos", "image/jpeg", None, b"px", 1)
+                    .await
+                    .unwrap();
+                store
+                    .link_media(1, 10, "photo", file, "photos", "photos/p.jpg")
+                    .await
+                    .unwrap();
+            }
+            // Twice: a second time changes nothing.
+            for _ in 0..2 {
+                let lacking = if split {
+                    s.split_from(&old_path, 1).await.unwrap()
+                } else {
+                    s.absorb(&old_path, 1).await.unwrap().lacking
+                };
+                assert_eq!(lacking, 0);
+                assert_eq!(
+                    links(&s).await,
+                    vec![
+                        ("photo".into(), 72, true),
+                        ("photo:photos:71".into(), 71, true)
+                    ]
+                );
+            }
+        }
     }
 
     #[tokio::test]
