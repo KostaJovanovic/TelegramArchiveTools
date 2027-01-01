@@ -106,7 +106,9 @@ same one.
 **A forum topic is a thread**, so Telegram marks every top-level message in one
 as a reply to the message that opened it. Read literally, 2,702 of the UA KOLAB
 export's 3,518 "replies" become answers to a single message and the median
-response time stretches to days.
+response time stretches to days. A reply whose `reply_to_peer_id` names another
+chat is dropped too: its id belongs to that chat, and here it would land on an
+unrelated message.
 
 ## Dark only, and red for one thing
 

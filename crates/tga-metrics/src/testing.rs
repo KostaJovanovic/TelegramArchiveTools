@@ -38,6 +38,7 @@ pub fn msg(id: i64, who: &str, when: NaiveDateTime, reply_to: Option<i64>) -> Ms
         chars: 5,
         words: 1,
         reply_to,
+        reply_peer: String::new(),
         forward_from: String::new(),
         forward_id: String::new(),
         media: String::new(),

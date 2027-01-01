@@ -92,6 +92,9 @@ pub struct Msg {
     pub chars: usize,
     pub words: usize,
     pub reply_to: Option<i64>,
+    /// `reply_to_peer_id`: the chat the replied-to message is in, when the
+    /// export names one. See [`own_replies`].
+    pub reply_peer: String,
     pub forward_from: String,
     pub forward_id: String,
     pub media: String,
@@ -611,6 +614,7 @@ pub fn one(raw: &Value, topic: usize, root: Option<i64>) -> Option<Msg> {
         emoji: emoji_runs(&text),
         text,
         reply_to: parent,
+        reply_peer: as_text(raw.get("reply_to_peer_id")),
         forward_from: as_text(raw.get("forwarded_from")),
         forward_id: as_text(raw.get("forwarded_from_id")),
         media: media_kind(raw),
@@ -824,6 +828,24 @@ pub fn imply_senders(msgs: &mut [Msg], topic: &Topic, chat_name: &str) {
         msg.sender = key.clone();
         if msg.name.is_empty() {
             msg.name = chat_name.to_string();
+        }
+    }
+}
+
+/// Drop a reply to a message in another chat.
+///
+/// Its id belongs to that chat, and here it names whatever local message
+/// happens to have the same number. `reply_to_peer_id` is a peer key, and the
+/// header's `id` the same number without its prefix.
+///
+/// **Public for the same reason as [`imply_senders`].**
+pub fn own_replies(msgs: &mut [Msg], topic: &Topic) {
+    for msg in msgs.iter_mut().filter(|m| !m.reply_peer.is_empty()) {
+        let id = msg
+            .reply_peer
+            .trim_start_matches(|c: char| c.is_alphabetic());
+        if id.parse().ok() != topic.chat_id {
+            msg.reply_to = None;
         }
     }
 }
@@ -1106,6 +1128,7 @@ pub fn load(root: &Path, mut progress: Option<Progress<'_>>) -> Result<Export> {
                 msg.reply_to = None;
             }
         }
+        own_replies(&mut export.msgs[start..], &topic);
         topic.messages = export.msgs.len() - start;
         imply_senders(
             &mut export.msgs[start..],
@@ -1277,6 +1300,20 @@ mod tests {
             );
         }
         assert_eq!(all.roster_complete, Some(true));
+    }
+
+    #[test]
+    fn a_reply_into_another_chat_is_not_a_reply_to_the_local_message_of_that_number() {
+        let topic = header_topic(&json!({"name": "t", "id": 42}), 0, PathBuf::new());
+        let reply = |peer: Value| {
+            let raw = msg(json!({"reply_to_message_id": 5, "reply_to_peer_id": peer}));
+            let mut msgs = [one(&raw, 0, None).unwrap()];
+            own_replies(&mut msgs, &topic);
+            msgs[0].reply_to
+        };
+        assert_eq!(reply(json!("channel9")), None);
+        assert_eq!(reply(json!("channel42")), Some(5), "this chat, spelled out");
+        assert_eq!(reply(Value::Null), Some(5), "named by no chat: this one");
     }
 
     fn msg(extra: Value) -> Value {

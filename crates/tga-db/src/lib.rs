@@ -428,6 +428,7 @@ async fn load_from(
         }
         // The chat's title, not the topic's: the sender a 1-on-1 chat implies
         // is the person it is named after.
+        tga_read::own_replies(&mut export.msgs[start..], &topic);
         tga_read::imply_senders(&mut export.msgs[start..], &topic, &chat.title);
 
         let label = topic.name.clone();
