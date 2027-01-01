@@ -172,11 +172,14 @@ pub fn run(args: Vec<String>) -> Result<()> {
             },
         )?;
         println!(
-            "{} chats, {} messages, {} people",
+            "{} exports, {} messages, {} people",
             targets.len(),
             thousands(written.messages),
             written.people
         );
+        if let Some(warning) = written.warning {
+            println!("{warning}");
+        }
         println!("{}", written.out.display());
         return Ok(());
     }

@@ -216,6 +216,8 @@ pub struct State {
     /// What this run wrote and what it could not.
     written: usize,
     failed: Vec<String>,
+    /// What a report that was written has to say about itself.
+    warning: Option<String>,
     /// Exports that appeared while a run held the rows, found by the rescan
     /// that ends it and not yet handed to `job::count`. See
     /// [`State::take_uncounted`].
@@ -245,6 +247,7 @@ impl Default for State {
             combined: None,
             written: 0,
             failed: Vec::new(),
+            warning: None,
             uncounted: Vec::new(),
         }
     }
@@ -530,6 +533,7 @@ impl State {
         self.of = of;
         self.written = 0;
         self.failed.clear();
+        self.warning = None;
         self.status = "Starting".into();
     }
 
@@ -588,6 +592,7 @@ impl State {
             Progress::Wrote { path, written } => {
                 self.put_down(&path);
                 self.written += 1;
+                self.warning = self.warning.take().or(written.warning);
                 self.done += 1;
                 if let Some(e) = self.entry_mut(&path) {
                     e.outcome = Outcome::Done;
@@ -629,6 +634,9 @@ impl State {
                 let found = self.rescan();
                 self.uncounted.extend(found);
                 self.status = finished_status(self.written, &self.failed, stopped);
+                if let Some(warning) = self.warning.take() {
+                    self.status.push_str(&format!(" Note: {warning}."));
+                }
             }
         }
     }
@@ -878,6 +886,29 @@ mod tests {
         assert_eq!(state.fill(), Some(0.5));
         assert!(!state.selected.contains(&path), "done is unticked");
         assert_eq!(state.entries[2].messages, Some(12), "counted by the run");
+    }
+
+    #[test]
+    fn what_a_report_says_about_itself_is_in_the_last_line_of_its_run_only() {
+        let mut state = library();
+        state.select(Pick::Behind);
+        let run = state.start().expect("a run");
+        state.apply(Progress::Wrote {
+            path: run[0].path().to_path_buf(),
+            written: Written {
+                out: run[0].out.clone(),
+                messages: 12,
+                topics: 1,
+                people: 2,
+                events: 0,
+                warning: Some("one was left out".into()),
+            },
+        });
+        state.apply(Progress::Finished { stopped: false });
+        assert_eq!(state.status, "Wrote 1 report. Note: one was left out.");
+        state.start_these(run);
+        state.apply(Progress::Finished { stopped: false });
+        assert!(!state.status.contains("Note"));
     }
 
     #[test]
