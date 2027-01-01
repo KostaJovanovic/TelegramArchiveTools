@@ -1267,7 +1267,7 @@ pub fn read_photos(
     let client = Client::new(server.port);
     // Another program's server — a Gemma, usually — is never stopped
     // from here; the view offers that, as a press.
-    if !keeper.running() && client.healthy() {
+    if !keeper.running_on(server.port) && client.healthy() {
         if let Ok(props) = client.props() {
             if !tga_sum::ocr::is_ocr(&props.model) {
                 say(format!(
@@ -1364,7 +1364,7 @@ pub fn read_speech(
         return Ok(0);
     }
     let client = Client::new(server.port);
-    if !keeper.running() && client.healthy() {
+    if !keeper.running_on(server.port) && client.healthy() {
         say(format!(
             "{} recordings not heard: another program's model server holds the card. \
              Stop it in the Summaries view to hear them.",

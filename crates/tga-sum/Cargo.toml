@@ -22,3 +22,13 @@ tga-notes = { path = "../tga-notes" }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 thiserror = { workspace = true }
+
+# The job object that ends a model server with this program (`server.rs`).
+# The version eframe already links, so nothing new is compiled.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
