@@ -25,18 +25,35 @@ pub(crate) async fn fetch_with_retry<D: Downloadable>(
     client: &Client,
     media: &D,
     dest: &Path,
-    cancel: &Cancel,
+    patience: &Patience,
 ) -> Result<i64, FetchFailure> {
+    retrying(dest, patience, || fetch(client, media, dest)).await
+}
+
+/// [`fetch_with_retry`]'s ladder, over whatever makes one attempt, so a test
+/// can climb it without a connection.
+async fn retrying<F>(
+    dest: &Path,
+    patience: &Patience,
+    mut once: impl FnMut() -> F,
+) -> Result<i64, FetchFailure>
+where
+    F: std::future::Future<Output = Result<i64, EnrichError>>,
+{
     let mut attempt = 0;
     let mut waits = 0;
+    let mut pauses = OUTAGE_PAUSES.iter();
     loop {
-        if cancel.is_cancelled() {
+        if patience.cancel.is_cancelled() {
             let _ = std::fs::remove_file(dest);
             return Err(FetchFailure::final_(STOPPED));
         }
         attempt += 1;
-        match fetch(client, media, dest).await {
-            Ok(written) if written > 0 => return Ok(written),
+        match once().await {
+            Ok(written) if written > 0 => {
+                patience.gave_up.store(false, Ordering::Relaxed);
+                return Ok(written);
+            }
             // Zero bytes is a failure, not a success. Remove the remnant so a
             // later existence check cannot mistake it for a saved file.
             Ok(_) => {
@@ -65,9 +82,21 @@ pub(crate) async fn fetch_with_retry<D: Downloadable>(
                     // This passed a `Cancel::new()` that nobody had, so the
                     // comment promising a cancel would not be swallowed
                     // described a flag that could never be set.
-                    crate::engine::sleep_in_slices_until(wait, cancel).await;
+                    crate::engine::sleep_in_slices_until(wait, &patience.cancel).await;
                     attempt -= 1;
                     continue;
+                }
+                // The network is down, which five immediate attempts cannot
+                // outlast: waited out first, without spending one.
+                if e.is_offline() && !patience.gave_up.load(Ordering::Relaxed) {
+                    if let Some(secs) = pauses.next() {
+                        log::warn!("download: {e} — trying again in {secs}s");
+                        let pause = std::time::Duration::from_secs(*secs);
+                        crate::engine::sleep_in_slices_until(pause, &patience.cancel).await;
+                        attempt -= 1;
+                        continue;
+                    }
+                    patience.gave_up.store(true, Ordering::Relaxed);
                 }
                 // A stale reference answers the same way however often it is
                 // asked, so the remaining attempts would buy nothing but load
@@ -184,7 +213,7 @@ pub(crate) async fn fetch_thumb(
     job: &DownloadJob,
     refresh: Refresh,
     tally: &mut MediaTally,
-    cancel: &Cancel,
+    patience: &Patience,
 ) {
     let Some(rel) = job.thumb_dest.as_ref() else {
         return;
@@ -200,7 +229,7 @@ pub(crate) async fn fetch_thumb(
         return;
     };
     let dest = root.join(rel);
-    let mut outcome = fetch_with_retry(client, &thumb, &dest, cancel).await;
+    let mut outcome = fetch_with_retry(client, &thumb, &dest, patience).await;
     if outcome.as_ref().err().is_some_and(|f| f.stale) {
         // Its own pass, not a share of the primary's. A thumbnail carries the
         // same document's reference, so one fetched near the end of a long
@@ -209,7 +238,7 @@ pub(crate) async fn fetch_thumb(
         match refreshed_media(client, refresh, job).await {
             Ok(fresh) => {
                 if let Some(t) = largest_thumb(&fresh) {
-                    outcome = fetch_with_retry(client, &t, &dest, cancel).await;
+                    outcome = fetch_with_retry(client, &t, &dest, patience).await;
                 }
             }
             Err(why) => {
@@ -275,7 +304,7 @@ pub(crate) async fn fetch_preview(
     job: &DownloadJob,
     full: &Path,
     tally: &mut MediaTally,
-    cancel: &Cancel,
+    patience: &Patience,
 ) {
     let Some(rel) = job.preview_dest.as_ref() else {
         return;
@@ -300,7 +329,7 @@ pub(crate) async fn fetch_preview(
         preview_box(media),
     );
     if let Some(t) = smaller {
-        if let Ok(written) = fetch_with_retry(client, &t, &dest, cancel).await {
+        if let Ok(written) = fetch_with_retry(client, &t, &dest, patience).await {
             tally.downloaded += 1;
             tally.bytes += written;
             return;
@@ -405,9 +434,31 @@ pub(crate) async fn fetch<D: Downloadable>(
             Err(e) => return Err(classify(&e)),
         }
     }
+    settle(file, written, media.size()).await
+}
+
+/// Is the file just written whole?
+///
+/// `write_all` hands the last chunk over and returns, so its error comes back
+/// from the flush: dropped, a full disk counted as a saved file. Short of the
+/// size Telegram gave is not whole either; Desktop's own export has no photo
+/// or file whose recorded size differs from the one on disk.
+async fn settle(
+    mut file: tokio::fs::File,
+    written: i64,
+    expected: Option<usize>,
+) -> Result<i64, EnrichError> {
     use tokio::io::AsyncWriteExt;
-    let _ = file.flush().await;
-    Ok(written)
+    file.flush()
+        .await
+        .map_err(|e| EnrichError::Failed(e.to_string()))?;
+    match expected {
+        // Nothing at all is the caller's to name.
+        Some(whole) if written > 0 && written < whole as i64 => Err(EnrichError::Failed(format!(
+            "only {written} of {whole} bytes arrived"
+        ))),
+        _ => Ok(written),
+    }
 }
 
 /// Write the list of files the export references but could not save.
@@ -455,6 +506,82 @@ mod tests {
             .iter()
             .min_by_key(|(edge, bytes)| preview_rank(*edge, *bytes, box_px))
             .expect("a candidate")
+    }
+
+    fn patience() -> Patience {
+        Patience::new(&Cancel::new())
+    }
+
+    /// Run the ladder over `answers`, each taken once; the last repeats.
+    async fn climb(
+        patience: &Patience,
+        answers: Vec<fn() -> Result<i64, EnrichError>>,
+    ) -> (Result<i64, String>, usize) {
+        let mut asked = 0;
+        let got = retrying(Path::new("no such file"), patience, || {
+            let answer = answers[asked.min(answers.len() - 1)];
+            asked += 1;
+            async move { answer() }
+        })
+        .await;
+        (got.map_err(|f| f.reason), asked)
+    }
+
+    fn offline() -> Result<i64, EnrichError> {
+        Err(EnrichError::Offline("read 0 bytes".into()))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_is_waited_out_before_an_attempt_is_spent() {
+        let p = patience();
+        let start = tokio::time::Instant::now();
+        let mut answers: Vec<fn() -> _> = vec![offline; MAX_RETRIES as usize + 2];
+        answers.push(|| Ok(9));
+        assert_eq!(climb(&p, answers).await.0, Ok(9));
+        assert!(start.elapsed().as_secs() > 60, "{:?}", start.elapsed());
+
+        // One that does not end is given up on, once: the files after it
+        // spend their attempts and do not each wait minutes of their own.
+        let (got, _) = climb(&p, vec![offline]).await;
+        assert!(got.unwrap_err().contains("in 5 attempts"));
+        let start = tokio::time::Instant::now();
+        let (_, asked) = climb(&p, vec![offline]).await;
+        assert_eq!((asked, start.elapsed().as_secs()), (5, 0));
+        // A file that arrives says the network is back.
+        assert_eq!(climb(&p, vec![|| Ok(1)]).await.0, Ok(1));
+        assert_eq!(climb(&p, vec![offline, || Ok(2)]).await, (Ok(2), 2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_ends_an_outage_wait() {
+        let p = patience();
+        let start = tokio::time::Instant::now();
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+            p.cancel.cancel();
+        };
+        let ((got, _), ()) = tokio::join!(climb(&p, vec![offline]), stop);
+        assert_eq!(got.unwrap_err(), STOPPED);
+        assert!(start.elapsed().as_secs() <= 42, "{:?}", start.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_write_that_failed_and_a_short_file_are_not_saved_files() {
+        use tokio::io::AsyncWriteExt;
+        let path = std::env::temp_dir().join(format!("tgx-settle-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        // A handle that cannot write: `write_all` takes the bytes, and only
+        // the flush says they went nowhere, as on a full disk.
+        let mut file = tokio::fs::File::open(&path).await.unwrap();
+        file.write_all(b"abc").await.unwrap();
+        assert!(settle(file, 3, Some(3)).await.is_err());
+
+        for (expected, whole) in [(Some(3), true), (None, true), (Some(4), false)] {
+            let mut file = tokio::fs::File::create(&path).await.unwrap();
+            file.write_all(b"abc").await.unwrap();
+            assert_eq!(settle(file, 3, expected).await.is_ok(), whole);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

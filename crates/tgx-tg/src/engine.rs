@@ -2021,11 +2021,15 @@ impl<'a> ChatExporter<'a> {
                             }
                             _ => {
                                 let bytes = match tokio::fs::read(&path).await {
-                                    Ok(b) => b,
-                                    Err(e) => {
+                                    Ok(b) if !b.is_empty() => b,
+                                    read => {
+                                        let why = match read {
+                                            Ok(_) => "it is empty".to_string(),
+                                            Err(e) => e.to_string(),
+                                        };
                                         progress(Progress::Log(format!(
                                             "database: {} could not be read back to archive \
-                                             it: {e}",
+                                             it: {why}",
                                             item.dest
                                         )));
                                         continue;
@@ -2067,8 +2071,11 @@ impl<'a> ChatExporter<'a> {
                             Err(e) => return Err(e.into()),
                         }
                         if let Some(thumb) = &item.thumb_dest {
-                            if let Ok(b) = tokio::fs::read(dir.join(thumb)).await {
-                                store.put_thumb(item.file_id, item.kind, &b).await?;
+                            match tokio::fs::read(dir.join(thumb)).await {
+                                Ok(b) if !b.is_empty() => {
+                                    store.put_thumb(item.file_id, item.kind, &b).await?;
+                                }
+                                _ => {}
                             }
                         }
                     }

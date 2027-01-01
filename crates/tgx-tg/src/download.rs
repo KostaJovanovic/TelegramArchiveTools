@@ -5,7 +5,7 @@
 //! where nearly all the wall-clock speed comes from.
 //!
 //! **Downloads are validated.** A call that returns without error but writes
-//! zero bytes counts as a failure: the remnant is deleted and the path is
+//! zero bytes, or fewer than promised, counts as a failure: the remnant is deleted and the path is
 //! recorded in `missing_media.txt`. Never count a success on the return value
 //! alone — the HTML references the file before it is fetched, so a silent
 //! failure is a broken link in the archive rather than an error anyone sees.
@@ -18,6 +18,7 @@ use grammers_client::session::types::PeerRef;
 use grammers_client::Client;
 use grammers_tl_types as tl;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -39,6 +40,31 @@ pub const MAX_RETRIES: u32 = 5;
 /// second counter and no exit. Twenty waits is far more patience than any real
 /// export needs and still terminates.
 pub const MAX_RATE_LIMIT_WAITS: u32 = 20;
+
+/// Seconds between attempts while the connection is down: three minutes in
+/// all, and only then do [`MAX_RETRIES`] start to count. A failed connection
+/// answers at once, so without these an outage of a few seconds wrote off
+/// every file that was due during it.
+const OUTAGE_PAUSES: [u64; 9] = [2, 4, 8, 16, 30, 30, 30, 30, 30];
+
+/// How long a pool's files may wait, shared by all of them.
+#[derive(Clone)]
+struct Patience {
+    cancel: Cancel,
+    /// A file waited [`OUTAGE_PAUSES`] out and the connection was still down.
+    /// The ones after it do not wait again until something arrives: a queue of
+    /// two thousand files would otherwise spend a day on a dead network.
+    gave_up: Arc<AtomicBool>,
+}
+
+impl Patience {
+    fn new(cancel: &Cancel) -> Self {
+        Self {
+            cancel: cancel.clone(),
+            gave_up: Arc::default(),
+        }
+    }
+}
 
 /// A path the export named and could not deliver, and why.
 ///
@@ -178,6 +204,7 @@ pub async fn run_all(
     cancel: &Cancel,
 ) -> MediaTally {
     let permits = Arc::new(Semaphore::new(concurrency.max(1)));
+    let patience = Patience::new(cancel);
     let queued = jobs.len();
     let (owners, repeats): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|p| !p.job.already_saved);
     let mut tally = MediaTally::default();
@@ -194,7 +221,7 @@ pub async fn run_all(
                 ..pending.job.clone()
             };
             let handle = spawn_one(
-                &mut set, &permits, client, root, pending, refresh, &report, cancel,
+                &mut set, &permits, client, root, pending, refresh, &report, &patience,
             );
             promises.insert(handle.id(), job);
         }
@@ -266,13 +293,13 @@ fn spawn_one(
     pending: PendingDownload,
     refresh: Refresh,
     report: &Option<Reporter>,
-    cancel: &Cancel,
+    patience: &Patience,
 ) -> tokio::task::AbortHandle {
     let permits = permits.clone();
     let client = client.clone();
     let root = root.to_path_buf();
     let report = report.clone();
-    let cancel = cancel.clone();
+    let patience = patience.clone();
     set.spawn(async move {
         let _permit = permits.acquire_owned().await;
         // Checked *after* the permit, not before: with a concurrency of 5
@@ -280,12 +307,12 @@ fn spawn_one(
         // here when Stop is pressed. Checking on the way in is what makes
         // the cancel take effect in the time it takes five files to finish
         // rather than 1,781.
-        if cancel.is_cancelled() {
+        if patience.cancel.is_cancelled() {
             return skipped(&pending.job);
         }
         let dest = pending.job.dest.clone();
         let started = std::time::Instant::now();
-        let one = run_one(&client, &root, pending, refresh, &cancel).await;
+        let one = run_one(&client, &root, pending, refresh, &patience).await;
         if let Some(tx) = &report {
             // The reason, on the line that says FAILED. `RUST_LOG=debug` is
             // what someone reaches for when files are going missing, and it
@@ -438,7 +465,7 @@ async fn run_one(
     root: &Path,
     pending: PendingDownload,
     refresh: Refresh,
-    cancel: &Cancel,
+    patience: &Patience,
 ) -> MediaTally {
     let (job, mut media, dest) = match prepare(root, pending) {
         Prepared::Settled(tally) => return tally,
@@ -464,13 +491,13 @@ async fn run_one(
     let mut outcome = if job.already_saved {
         Ok(0)
     } else {
-        fetch_with_retry(client, &media, &dest, cancel).await
+        fetch_with_retry(client, &media, &dest, patience).await
     };
     if outcome.as_ref().err().is_some_and(|f| f.stale) {
         match refreshed_media(client, refresh, &job).await {
             Ok(fresh) => {
                 media = fresh;
-                outcome = fetch_with_retry(client, &media, &dest, cancel).await;
+                outcome = fetch_with_retry(client, &media, &dest, patience).await;
             }
             // Say which of the two failed, and why. "Stale" on its own reads as
             // though the refresh had never been attempted.
@@ -486,8 +513,8 @@ async fn run_one(
         Ok(written) => {
             tally.downloaded += 1;
             tally.bytes += written;
-            fetch_thumb(client, root, &media, &job, refresh, &mut tally, cancel).await;
-            fetch_preview(client, root, &media, &job, &dest, &mut tally, cancel).await;
+            fetch_thumb(client, root, &media, &job, refresh, &mut tally, patience).await;
+            fetch_preview(client, root, &media, &job, &dest, &mut tally, patience).await;
         }
         Err(f) => {
             tally.failed += 1;
