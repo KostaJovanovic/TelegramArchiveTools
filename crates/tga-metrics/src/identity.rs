@@ -14,7 +14,8 @@
 //! Newest is decided by the last message the person sent, not by the roster:
 //! `participants.json` holds one current name per member and cannot date it,
 //! so it is a fallback for people who never spoke, not evidence about a
-//! rename.
+//! rename. Last comes the name on somebody's own reactions, for a person who
+//! did nothing else and is on no list.
 
 use std::collections::HashMap;
 
@@ -30,7 +31,8 @@ pub struct Person {
     pub aliases: Vec<String>,
     pub role: String,
     pub joined: Option<NaiveDateTime>,
-    /// True when the roster names them but no message in the export does.
+    /// True when the member list names them, now or once, but no message in
+    /// the export does.
     pub silent: bool,
 }
 
@@ -85,9 +87,13 @@ impl People {
 
         // A reactor may never have spoken, and a forward names a peer that is
         // not a member at all. Both are people the report has to render.
+        let mut reacted_as: HashMap<&str, &str> = HashMap::new();
         for msg in &export.msgs {
             for reaction in &msg.reactions {
-                for key in &reaction.named {
+                for (key, name) in reaction.named.iter().zip(&reaction.names) {
+                    if !name.is_empty() {
+                        reacted_as.insert(key, name);
+                    }
                     seen.entry(key.clone()).or_insert_with(|| {
                         seen_order.push(key.clone());
                         Vec::new()
@@ -105,7 +111,8 @@ impl People {
                     ordered.push(name.clone());
                 }
             }
-            let name = ordered.first().cloned().unwrap_or_else(|| key.clone());
+            // Empty until the sources below have been asked.
+            let name = ordered.first().cloned().unwrap_or_default();
             let aliases = ordered.into_iter().skip(1).collect();
             self.push(Person {
                 key,
@@ -115,7 +122,7 @@ impl People {
             });
         }
 
-        for member in &export.roster {
+        for member in export.roster.iter().chain(&export.past_members) {
             match self.index.get(&member.key).copied() {
                 None => self.push(Person {
                     key: member.key.clone(),
@@ -146,6 +153,13 @@ impl People {
                 );
                 self.order[at].aliases = aliases;
             }
+        }
+
+        for person in self.order.iter_mut().filter(|p| p.name.is_empty()) {
+            person.name = match reacted_as.get(person.key.as_str()) {
+                Some(name) => name.to_string(),
+                None => person.key.clone(),
+            };
         }
     }
 
@@ -267,6 +281,24 @@ mod tests {
         let reactor = people.get("user3");
         assert!(!reactor.silent);
         assert_eq!(reactor.label(), "user3");
+    }
+
+    #[test]
+    fn somebody_who_only_reacts_is_called_what_their_reaction_says() {
+        let mut liked = reaction(3, &["user2", "user3", "user4"]);
+        liked.names = ["Bob on a reaction", "Cveta", ""]
+            .map(String::from)
+            .to_vec();
+        let mut said = named(1, "user1", "Ana", 1);
+        said.reactions.push(liked);
+        let mut export = export(vec![said]);
+        export.roster = vec![member("user2", "Bob")];
+        let people = People::new(&export);
+        // The member list comes first, and replaces no name somebody had.
+        assert_eq!(people.get("user2").name, "Bob");
+        assert!(people.get("user2").aliases.is_empty());
+        assert_eq!(people.get("user3").name, "Cveta");
+        assert_eq!(people.get("user4").name, "user4");
     }
 
     #[test]

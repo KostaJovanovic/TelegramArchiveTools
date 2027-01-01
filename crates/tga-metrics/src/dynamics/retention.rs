@@ -1,6 +1,7 @@
 //! Of the people who spoke last month, how many spoke again.
 
 use super::*;
+use crate::util::{month_axis, month_of};
 
 /// Of the people who spoke last month, how many spoke again.
 ///
@@ -9,35 +10,19 @@ use super::*;
 /// quiet is how a group actually ends — so this counts the four states that
 /// membership list cannot: still here, back after a gap, new, and lost.
 pub(super) fn retention(msgs: &[&Msg], people: &People) -> Retention {
-    let month_of = |day: NaiveDate| format!("{:04}-{:02}", day.year(), day.month());
-
     let mut spoke: HashMap<String, HashSet<String>> = HashMap::new();
     for msg in msgs {
         let key = people.key_of(msg);
         if key.is_empty() {
             continue;
         }
-        spoke
-            .entry(month_of(msg.when.date()))
-            .or_default()
-            .insert(key);
+        spoke.entry(month_of(&msg.when)).or_default().insert(key);
     }
 
     // The axis is every month between the first and the last, silent ones
     // included. Taking only the months that appear closes a six-month gap into
     // a single step and reports the return after it as ordinary retention.
-    let (first, last) = (msgs[0].when.date(), msgs[msgs.len() - 1].when.date());
-    let mut months: Vec<String> = Vec::new();
-    let (mut year, mut month) = (first.year(), first.month());
-    while (year, month) <= (last.year(), last.month()) {
-        months.push(format!("{year:04}-{month:02}"));
-        if month == 12 {
-            year += 1;
-            month = 1;
-        } else {
-            month += 1;
-        }
-    }
+    let months = month_axis(msgs);
 
     let empty: HashSet<String> = HashSet::new();
     let mut before: HashSet<String> = HashSet::new();

@@ -20,25 +20,24 @@
 
 use std::collections::HashMap;
 
-use tga_stats::{Edge, Graph, Link, Node};
+use tga_stats::{Graph, Link, Node};
 
+use crate::conversation::Contact;
 use crate::util::Counter;
 
 /// Above this the picture is a hairball and the matrix is the honest view.
 pub const MAX_NODES: usize = 28;
 pub const ITERATIONS: usize = 220;
 
-pub fn build(
-    reply_edges: &[Edge],
-    reaction_edges: &[Edge],
-    weights: &HashMap<String, i64>,
-) -> Graph {
+/// `contacts` is every link in the archive, not the few the dump keeps: who is
+/// drawn, and who is left out, is decided here.
+pub fn build(contacts: &[Contact], weights: &HashMap<String, i64>) -> Graph {
     let mut pooled: Counter<(String, String)> = Counter::new();
-    for edge in reply_edges.iter().chain(reaction_edges.iter()) {
-        let (a, b) = (edge.from.clone(), edge.to.clone());
+    for ((a, b), count) in contacts {
+        let (a, b) = (a.clone(), b.clone());
         if !a.is_empty() && !b.is_empty() && a != b {
             let pair = if a <= b { (a, b) } else { (b, a) };
-            pooled.add(pair, edge.count);
+            pooled.add(pair, *count);
         }
     }
     if pooled.is_empty() {

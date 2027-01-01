@@ -468,9 +468,9 @@ the reader or the serialiser, and compare the two `MANIFEST.txt` files.
 referenced `.docx` were never downloaded, so a document that reads as empty is
 a missing file far more often than a broken parser.
 
-The committed fixtures (`tga-report/tests/fixture.stats.json`,
-`tests/synthetic/`) are hand-written and name nobody, which is why they can be
-committed and never skip.
+Two committed fixtures name nobody, so they can be committed and never skip:
+`tga-report/tests/fixture.stats.json` is a real stats dump scrubbed by
+`tools/make_fixture.py`, and `tests/synthetic/` is hand-written.
 
 ### Summaries
 

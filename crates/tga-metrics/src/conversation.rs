@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use tga_read::{Export, Msg};
-use tga_stats::{Conversation, Edge, Latency, Session, Starter};
+use tga_stats::{Conversation, Edge, Latency, Session, Starter, MATRIX_PEOPLE};
 
 use crate::identity::People;
 use crate::util::{round1, stamp_minutes, Counter};
@@ -111,8 +111,19 @@ fn session(
     }
 }
 
+/// Who reached whom, and how often: `((from, to), count)`.
+pub type Contact = ((String, String), i64);
+
 /// `index` is [`Export::by_id`], built once by the caller.
-pub fn compute(export: &Export, people: &People, index: &HashMap<i64, usize>) -> Conversation {
+///
+/// Beside the figures comes every reply and reaction link there is, for
+/// [`crate::graph`]. The dump keeps a few of them, and a figure drawn from the
+/// few says of a weaker pair that they never spoke.
+pub fn compute(
+    export: &Export,
+    people: &People,
+    index: &HashMap<i64, usize>,
+) -> (Conversation, Vec<Contact>) {
     let msgs: Vec<&Msg> = export.said().collect();
 
     let mut edges: Counter<(String, String)> = Counter::new();
@@ -231,19 +242,35 @@ pub fn compute(export: &Export, people: &People, index: &HashMap<i64, usize>) ->
         .cloned()
         .collect();
 
-    let edge_rows = |counter: &Counter<(String, String)>| -> Vec<Edge> {
-        counter
-            .most_common(Some(400))
-            .into_iter()
-            .map(|((a, b), n)| Edge {
-                from_name: people.get(&a).label().to_string(),
-                to_name: people.get(&b).label().to_string(),
-                from: a,
-                to: b,
-                count: n,
-            })
-            .collect()
+    let edge_row = |((a, b), n): &Contact| Edge {
+        from_name: people.get(a).label().to_string(),
+        to_name: people.get(b).label().to_string(),
+        from: a.clone(),
+        to: b.clone(),
+        count: *n,
     };
+    let mut contacts = edges.most_common(None);
+    let mut volume: Counter<&str> = Counter::new();
+    for ((from, to), n) in &contacts {
+        volume.add(from, *n);
+        volume.add(to, *n);
+    }
+    let matrix: Vec<String> = volume
+        .most_common(Some(MATRIX_PEOPLE))
+        .into_iter()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    // The first is the strongest link of all, which the report names whether
+    // or not both its people made the matrix.
+    let edge_rows: Vec<Edge> = contacts
+        .iter()
+        .enumerate()
+        .filter(|(at, ((a, b), _))| *at == 0 || (matrix.contains(a) && matrix.contains(b)))
+        .map(|(_, link)| edge_row(link))
+        .collect();
+    let reactions = reaction_edges.most_common(None);
+    let reaction_rows: Vec<Edge> = reactions.iter().take(400).map(edge_row).collect();
+    contacts.extend(reactions);
 
     let longest = sessions
         .iter()
@@ -253,7 +280,7 @@ pub fn compute(export: &Export, people: &People, index: &HashMap<i64, usize>) ->
         .max_by(|a, b| a.1.messages.cmp(&b.1.messages).then_with(|| b.0.cmp(&a.0)))
         .map(|(_, s)| s.clone());
 
-    Conversation {
+    let talk = Conversation {
         replies,
         reply_share: if msgs.is_empty() {
             0.0
@@ -276,8 +303,9 @@ pub fn compute(export: &Export, people: &People, index: &HashMap<i64, usize>) ->
         latency_cap: LATENCY_CAP,
         fastest,
         slowest,
-        edges: edge_rows(&edges),
-        reaction_edges: edge_rows(&reaction_edges),
+        edges: edge_rows,
+        reaction_edges: reaction_rows,
+        matrix,
         sessions: sessions.len(),
         session_gap: SESSION_GAP,
         session_median_messages: if lengths.is_empty() {
@@ -300,7 +328,8 @@ pub fn compute(export: &Export, people: &People, index: &HashMap<i64, usize>) ->
                 count: n,
             })
             .collect(),
-    }
+    };
+    (talk, contacts)
 }
 
 #[cfg(test)]
@@ -310,7 +339,52 @@ mod tests {
 
     fn run(export: &Export) -> Conversation {
         let people = People::new(export);
-        compute(export, &people, &export.by_id())
+        compute(export, &people, &export.by_id()).0
+    }
+
+    #[test]
+    fn a_weak_link_between_two_people_shown_is_still_drawn() {
+        // 450 pairs of strangers exchange two replies each; user1 and user2
+        // each answer forty of them, and each other once.
+        let mut msgs = Vec::new();
+        let mut say = |who: String, to: Option<i64>| {
+            let id = msgs.len() as i64 + 1;
+            msgs.push(msg(id, &who, at(1, 10, 0), to));
+            id
+        };
+        for n in 0..450 {
+            let first = say(format!("user{}", 1000 + n), None);
+            say(format!("user{}", 2000 + n), Some(first));
+            say(format!("user{}", 2000 + n), Some(first));
+            if n < 40 {
+                say("user1".into(), Some(first));
+                say("user2".into(), Some(first));
+            }
+        }
+        let last = say("user1".into(), None);
+        say("user2".into(), Some(last));
+        let export = export(msgs);
+        let people = People::new(&export);
+        let (out, contacts) = compute(&export, &people, &export.by_id());
+        assert_eq!(out.matrix.len(), MATRIX_PEOPLE);
+        assert_eq!(out.matrix[..2], ["user1", "user2"]);
+        let pair = |from: &str, to: &str| {
+            let mut edges = out.edges.iter();
+            edges
+                .find(|e| e.from == from && e.to == to)
+                .map(|e| e.count)
+        };
+        assert_eq!(pair("user2", "user1"), Some(1));
+        assert!(out.edges.len() <= MATRIX_PEOPLE * (MATRIX_PEOPLE - 1) + 1);
+
+        let net = crate::graph::build(&contacts, &HashMap::new());
+        let drawn = |a: &str, b: &str| net.edges.iter().any(|e| e.a == a && e.b == b);
+        assert!(drawn("user1", "user2"));
+        assert_eq!(
+            net.hidden,
+            902 - crate::graph::MAX_NODES,
+            "everybody counts"
+        );
     }
 
     #[test]

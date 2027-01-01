@@ -698,18 +698,51 @@ impl Store {
     }
 
     /// Everyone this file has ever seen in `chat_id`, as the `participants.json`
-    /// entry each was stored from, ordered by peer key.
-    pub async fn participants_of(&self, chat_id: i64) -> Result<Vec<Value>, Error> {
+    /// entry each was stored from and whether they are on the current member
+    /// list, ordered by peer key.
+    ///
+    /// **Current is "seen since the newest whole list".** Every read of the
+    /// list stamps the people on it with the run's own time, so `last_seen`
+    /// says which read somebody was last on. A short read cannot say who left,
+    /// so it only adds its people to the last whole list before it. Short is:
+    /// its topic head has `members_complete: false`; it stopped at its run's
+    /// `member_limit`, which still says complete; or, when a later run has
+    /// replaced the head that would say, it holds under nine tenths of the
+    /// members Telegram last counted. With no whole list, the newest one is it.
+    pub async fn participants_of(&self, chat_id: i64) -> Result<Vec<(Value, bool)>, Error> {
         let mut rows = self
             .conn
             .query(
-                "SELECT info FROM participants WHERE chat_id = ?1 ORDER BY peer",
+                "WITH lists AS (
+                     SELECT last_seen AS at, SUM(COUNT(*)) OVER (ORDER BY last_seen DESC) AS held
+                       FROM participants WHERE chat_id = ?1 GROUP BY last_seen),
+                 whole AS (
+                     SELECT at FROM lists
+                      WHERE NOT EXISTS (SELECT 1 FROM topics t
+                                         WHERE t.chat_id = ?1 AND t.last_seen = at
+                                           AND json_extract(t.head, '$.members_complete') = 0)
+                        AND (held * 10 >= COALESCE(9 *
+                                (SELECT json_extract(t.head, '$.members_count') FROM topics t
+                                  WHERE t.chat_id = ?1 ORDER BY t.last_seen DESC LIMIT 1), 0)
+                             OR EXISTS (SELECT 1 FROM topics t
+                                         WHERE t.chat_id = ?1 AND t.last_seen = at
+                                           AND json_extract(t.head, '$.members_complete') = 1))
+                        AND NOT EXISTS (SELECT 1 FROM runs r
+                                         WHERE r.chat_id = ?1 AND r.started = at
+                                           AND json_extract(r.settings, '$.member_limit')
+                                               BETWEEN 1 AND held))
+                 SELECT info, last_seen >= COALESCE((SELECT MAX(at) FROM whole),
+                                                    (SELECT MAX(at) FROM lists))
+                   FROM participants WHERE chat_id = ?1 ORDER BY peer",
                 params![chat_id],
             )
             .await?;
         let mut out = Vec::new();
         while let Some(r) = rows.next().await? {
-            out.push(serde_json::from_str(&r.get::<String>(0)?)?);
+            out.push((
+                serde_json::from_str(&r.get::<String>(0)?)?,
+                r.get::<i64>(1)? != 0,
+            ));
         }
         Ok(out)
     }
@@ -3503,6 +3536,59 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_current_members_are_the_ones_on_the_newest_whole_list() {
+        let s = Store::open(&tmp("current-members")).await.unwrap();
+        // One read of the member list: who was on it, and what the run wrote.
+        // `count` is how many members Telegram says there are.
+        async fn read(
+            s: &Store,
+            at: i64,
+            peers: &[&str],
+            (complete, count): (bool, i64),
+            limit: i64,
+        ) {
+            let settings = json!({ "member_limit": limit }).to_string();
+            s.start_run(7, "window", None, &settings, at).await.unwrap();
+            let head = json!({ "members_complete": complete, "members_count": count });
+            s.upsert_topic(7, 1, "General", head.as_object().unwrap(), at)
+                .await
+                .unwrap();
+            for peer in peers {
+                s.upsert_participant(7, peer, &json!({ "id": peer }), at)
+                    .await
+                    .unwrap();
+            }
+        }
+        async fn current(s: &Store) -> Vec<String> {
+            let all = s.participants_of(7).await.unwrap();
+            all.iter()
+                .filter(|(_, current)| *current)
+                .map(|(info, _)| info["id"].as_str().unwrap().to_string())
+                .collect()
+        }
+        // Only a short list: it is all there is.
+        read(&s, 100, &["a", "b", "c"], (false, 9), 0).await;
+        assert_eq!(current(&s).await, ["a", "b", "c"]);
+        // A whole one: c left.
+        read(&s, 200, &["a", "b"], (true, 2), 0).await;
+        assert_eq!(current(&s).await, ["a", "b"]);
+        // One that broke off after d says nothing about a and b.
+        read(&s, 300, &["d"], (false, 3), 0).await;
+        assert_eq!(current(&s).await, ["a", "b", "d"]);
+        // One refused outright, which listed nobody and took the last one's
+        // record of being short with it.
+        read(&s, 400, &[], (false, 3), 0).await;
+        assert_eq!(current(&s).await, ["a", "b", "d"]);
+        // One that stopped at the member limit calls itself complete.
+        read(&s, 500, &["e"], (true, 4), 1).await;
+        assert_eq!(current(&s).await, ["a", "b", "d", "e"]);
+        // And a whole one again, under its limit.
+        read(&s, 600, &["a", "e"], (true, 2), 10).await;
+        assert_eq!(current(&s).await, ["a", "e"]);
+        assert_eq!(s.participants_of(7).await.unwrap().len(), 5, "all are kept");
+    }
+
     /// What the analyser's `tga-db` asks of a file, through a read-only open.
     #[tokio::test]
     async fn the_analysers_questions_are_answered_read_only() {
@@ -3545,7 +3631,7 @@ mod tests {
             [(3, "Empty".to_string()), (7, "Dev Team".to_string())]
         );
         let people = r.participants_of(7).await.unwrap();
-        assert_eq!(people[0]["id"], "user1", "ordered by peer");
+        assert_eq!(people[0].0["id"], "user1", "ordered by peer");
         assert_eq!(people.len(), 2);
         assert_eq!(r.edit_counts(7).await.unwrap(), (1, 2));
         assert_eq!(r.edit_counts(3).await.unwrap(), (0, 0));

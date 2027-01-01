@@ -44,7 +44,7 @@ pub fn analyse(export: &Export) -> (Stats, People) {
     let activity = activity::compute(export, &who);
     let folk = people::compute(export, &who);
     let content = content::compute(export, &who);
-    let talk = conversation::compute(export, &who, &index);
+    let (talk, contacts) = conversation::compute(export, &who, &index);
 
     // The graph is laid out on how much each person said, so it needs the
     // people rows before it can be built. Nothing else here depends on
@@ -54,7 +54,7 @@ pub fn analyse(export: &Export) -> (Stats, People) {
         .iter()
         .map(|row| (row.key.clone(), row.messages))
         .collect();
-    let net = graph::build(&talk.edges, &talk.reaction_edges, &weights);
+    let net = graph::build(&contacts, &weights);
 
     let mut renamed: Vec<&Person> = who.renamed().collect();
     renamed.sort_by_key(|p| p.name.to_lowercase());

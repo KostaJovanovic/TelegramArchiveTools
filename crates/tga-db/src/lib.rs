@@ -428,6 +428,7 @@ async fn load_from(
         }
         // The chat's title, not the topic's: the sender a 1-on-1 chat implies
         // is the person it is named after.
+        tga_read::own_replies(&mut export.msgs[start..], &topic);
         tga_read::imply_senders(&mut export.msgs[start..], &topic, &chat.title);
 
         let label = topic.name.clone();
@@ -438,7 +439,7 @@ async fn load_from(
     }
 
     export.roster_complete = head_flag(&heads, "members_complete");
-    export.roster = roster(store, chat.id).await;
+    (export.roster, export.past_members) = roster(store, chat.id).await;
     // **`capped` is always `None` here, and that is the honest answer.** The
     // exporter writes `complete` and `capped` into `participants.json`, but
     // only `members_complete` reaches the topic head, so a database has no
@@ -453,19 +454,20 @@ async fn load_from(
     Ok(export)
 }
 
-/// The roster, out of the `participants` table, ordered by peer key.
+/// The roster, out of the `participants` table, ordered by peer key: who is on
+/// the current list, and who was on it once.
 ///
 /// A roster that cannot be read is an empty one rather than a failed report,
 /// as it always was here: the figures stand without it, and the report says
 /// when there is no member list.
-async fn roster(store: &Store, chat_id: i64) -> Vec<tga_read::Member> {
-    store
-        .participants_of(chat_id)
-        .await
-        .unwrap_or_default()
-        .iter()
-        .filter_map(tga_read::member)
-        .collect()
+async fn roster(store: &Store, chat_id: i64) -> (Vec<tga_read::Member>, Vec<tga_read::Member>) {
+    let (mut current, mut past) = (Vec::new(), Vec::new());
+    for (info, listed) in store.participants_of(chat_id).await.unwrap_or_default() {
+        if let Some(member) = tga_read::member(&info) {
+            if listed { &mut current } else { &mut past }.push(member);
+        }
+    }
+    (current, past)
 }
 
 /// One boolean out of any of a chat's topic heads.
@@ -685,6 +687,38 @@ mod tests {
             "the @ strip"
         );
         assert_eq!(from_db.roster_complete, from_folder.roster_complete);
+    }
+
+    #[test]
+    fn somebody_off_the_newest_member_list_is_not_a_member() {
+        let both = build("left");
+        run(async {
+            let store = Store::open(&both.db).await.expect("open");
+            // A later read of the list, with only Ana on it.
+            let ana = &members()[0];
+            store
+                .upsert_participant(CHAT, "user1", ana, 100)
+                .await
+                .expect("participant");
+        });
+        // The newest head still counts 45 members, so the list of one is short.
+        let short = load(&both.db, None, None).expect("database");
+        assert_eq!(short.past_members.len(), 0);
+
+        run(async {
+            let store = Store::open(&both.db).await.expect("open");
+            let head = json!({"topic_id": 12, "members_count": 1, "members_complete": true});
+            store
+                .upsert_topic(CHAT, 12, "t", head.as_object().expect("head"), 100)
+                .await
+                .expect("topic");
+        });
+        let export = load(&both.db, None, None).expect("database");
+        let keys = |list: &[tga_read::Member]| -> Vec<String> {
+            list.iter().map(|m| m.key.clone()).collect()
+        };
+        assert_eq!(keys(&export.roster), ["user1"]);
+        assert_eq!(export.past_members.len(), members().len() - 1);
     }
 
     #[test]

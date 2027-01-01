@@ -35,9 +35,9 @@ jobs:
       # `--locked` on every cargo step that resolves dependencies. Without it a
       # stale or absent `Cargo.lock` is silently *rewritten* to whatever the
       # registry offers today, so CI would be judging a dependency set no
-      # developer ever built — and `gpui`/`gpui-component` are pinned exactly
-      # (see CLAUDE.md) precisely because a pre-1.0 bump can break the interface
-      # with no code change of ours. With it, an out-of-date lock file fails the
+      # developer ever built — and `libsql` and `winresource` are pinned exactly
+      # (see CLAUDE.md) because a bump can break the build with no code change
+      # of ours. With it, an out-of-date lock file fails the
       # run and says so. `cargo fmt` takes no `--locked`: it resolves nothing.
       - name: Format
         run: cargo fmt --all --check
@@ -67,6 +67,11 @@ jobs:
       - name: Note that the parity legs did not run
         if: ${{ hashFiles('reference/MANIFEST.txt') == '' }}
         run: echo "::warning::the parity legs did not run - no corpus on CI (reference/ is gitignored, so json/html/media were skipped)"
+
+      # The same for the analyser: its real-data tests need exports and databases
+      # that are on no CI machine, and a skipped one passes.
+      - name: Note that the analyser's real-data tests did not run
+        run: echo "::warning::the analyser's real-data tests did not run - no exports or databases on CI (tga-db and tga-docs were skipped, and tga-read too without reference/)"
 
       # The window, the exporter's commands and `analyse`; and the Viewer on
       # its own, which ships beside it.

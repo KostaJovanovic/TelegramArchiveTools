@@ -1,8 +1,8 @@
 # PLAN.md
 
-Point `tga` at a finished Telegram export folder and it writes one
-self-contained `report.html` beside it. `TelegramAnalyser.exe` is the same
-program with a window on it.
+Point `TelegramTools analyse` at a finished Telegram export and it writes one
+self-contained `<chat> report.html` beside it. The Analysis view of
+`TelegramTools.exe` is the same code with a window on it.
 
 This file is the record of **why each figure is computed the way it is**, and of
 the decisions that would otherwise be re-litigated every time somebody reads the
@@ -16,7 +16,7 @@ The exporter's job ends when the files are on disk; this begins there. It reads
 
 | | |
 |---|---|
-| input | one export folder. Both layouts load without a flag: ours writes `result.json` per topic at the root, Telegram Desktop writes `chats/chat_<id>/result.json`. |
+| input | one export folder, or one of the exporter's databases. Both layouts load without a flag: ours writes `result.json` per topic at the root, Telegram Desktop writes `chats/chat_<id>/result.json`. |
 | output | one self-contained `report.html`, and optionally a `--stats` dump of every figure. |
 | appearance | **dark only**; grey marks, red for the one mark a chart points at, a blue ramp for shading; each chart in a low panel with its method behind (?). Read on phones as much as desks. |
 | network | none, ever. Not at read time, not in the report. |
@@ -35,13 +35,10 @@ save.bat bless              # re-record the committed golden
 save.bat clean              # report target\ size, then empty it
 ```
 
-**`save.bat build` ships to `dist\`**, both binaries from one
-`cargo build --release`. They live there rather than in `target\` because
-`cargo clean` empties `target\` and `save.bat clean` is a menu entry two rows
-down — and because the window and the CLI are the same reader, the same metrics
-and the same writer: a `dist\` holding one of them from Tuesday and the other
-from Friday is a folder that can disagree with itself about what a report looks
-like.
+**`save.bat build` ships to `dist\`**: `TelegramTools.exe`, which holds the
+window and the `analyse` command line, and `TelegramViewer.exe`, which has no
+analyser in it. They live there rather than in `target\` because `cargo clean`
+empties `target\` and `save.bat clean` is a menu entry two rows down.
 
 **`--from-stats` opens no export.** `tga-report` depends on neither the reader
 nor the metrics, so a recorded dump is the whole input. It is how the 42
@@ -52,18 +49,18 @@ of other people's conversation to put an `events.json` beside it.
 
 ```
 tga-read      export folder -> model. No UI, no network.
-tga-db        telegram.sqlite -> the same model, through tga-read.
-              Only tga-app depends on it — see below.
+tga-db        <chat>.sqlite -> the same model, through tga-read.
+              Only tga-run depends on it — see below.
 tga-docs      an attachment -> its text and the date it is really from.
-              Only tga-app depends on it — see below.
+              Only tga-run depends on it — see below.
 tga-notes     the hand-written annotation layer, and the digest a model reads.
               MUST NOT depend on tga-read or tga-docs — see below.
 tga-stats     the shape of every figure, and the dump's format. Data only.
 tga-metrics   every figure, one pass over the export. No I/O.
 tga-report    the ramp, the SVG marks, and the one HTML file.
               MUST NOT depend on tga-read or tga-metrics.
-tga-app       TelegramAnalyser.exe, the only binary. Arguments run the
-              analyser and print; no arguments open the window, in egui.
+tga-run       running an analysis: the `analyse` command line and the window's
+              workers. No toolkit. tt-app, the one executable, sits on it.
 ```
 
 **The `tga-report` rule is the one that pays for itself.** The writer renders
@@ -80,7 +77,7 @@ and reaches nothing.
 that `tga-report` renders, so a dependency on the reader there would reach
 `tga-report` transitively. `write_digest` therefore takes a plain `digest::Row`
 and the caller does the mapping from `Export` — four lines, in
-`tga-app/src/cli.rs`, and the only price the rule charges anywhere.
+`tga-run/src/cli.rs`, and the only price the rule charges anywhere.
 
 **`tga-docs` is the same rule paying for itself a second time.** Reading a
 `.docx` means a zip reader and an XML parser; reading a `.pdf` means a PDF
@@ -88,7 +85,7 @@ parser that panics on bad input. The obvious home for all three was
 `tga-notes`, next to the digest they feed — and that would have linked a PDF
 parser into every report, including one rendered by `--from-stats` with no
 export on disk and no attachment to open. So they live in their own crate that
-only `tga-app` reaches, `tga_notes::Attachment` is nothing but strings, and the
+only `tga-run` reaches, `tga_notes::Attachment` is nothing but strings, and the
 `Doc -> Attachment` mapping sits in the caller beside the `Row` one.
 
 ## The three rules that change numbers
@@ -109,7 +106,9 @@ same one.
 **A forum topic is a thread**, so Telegram marks every top-level message in one
 as a reply to the message that opened it. Read literally, 2,702 of the UA KOLAB
 export's 3,518 "replies" become answers to a single message and the median
-response time stretches to days.
+response time stretches to days. A reply whose `reply_to_peer_id` names another
+chat is dropped too: its id belongs to that chat, and here it would land on an
+unrelated message.
 
 ## Dark only, and red for one thing
 
@@ -313,6 +312,14 @@ unanswerable:
 - **It costs 0.16 s and 27 KB** on a 333,582-message archive: one extra pass
   over the replies.
 
+**The matrix and the network count every link, and the dump keeps a few.** Both
+used to be drawn from the 400 strongest links the dump stored, so in a large
+group a weaker pair read as "never", the people left out were undercounted and
+the most connected person was the one with the strongest links. Who is shown, and
+what joins them, now comes from the full counts; `conversation.edges` stores only
+the links among the sixteen in the matrix (`conversation.matrix`), and a dump
+without that field is drawn the old way.
+
 ## Six more (2026-10-25)
 
 The account holder asked for more of the archive to be analysed, and chose
@@ -352,7 +359,8 @@ The rules that change what they say:
   A private chat gets no top-three share and no table of who led.
 - **What a person gave in reactions is a floor.** Only reactors Telegram
   named are countable; the method states how many of the total that is.
-  Custom emoji are pooled as one entry, their ids meaning nothing to a reader.
+  Custom emoji are pooled as one entry, their ids (ours) and sticker paths
+  (Desktop's) meaning nothing to a reader.
 - **Distinctive, not frequent.** Words are scored with the log-odds ratio
   with an informative Dirichlet prior (Monroe, Colaresi and Quinn 2008),
   the archive itself as the prior at a weight of 10,000 pseudo-uses, as a
@@ -428,6 +436,14 @@ report against the live chat and quietly loses. `versions` and `runs` are read
 but not modelled — the report has no section for an edit history, and inventing
 one was not this change.
 
+**A member is somebody on the current list.** The `participants` table keeps
+everybody it has ever seen, and every one of them used to count as a member, so
+the group looked bigger than it is and nobody had ever left. `participants_of`
+now says who is on the newest whole list: a read that broke off or stopped at the
+member limit cannot say who left, so it only adds to the whole one before it. The
+rest are `Export::past_members`: people with a name and a handle, in no member
+count.
+
 Two smaller decisions:
 
 - **Read-only, always.** Opening SQLite for writing takes a lock and can write
@@ -463,7 +479,9 @@ messages carry a document and **610 of them have an empty `text`**: the message
 `tga-docs` reads them. `.txt` (with a BOM and encoding guess), `.docx` (a zip
 holding `word/document.xml`), `.pdf` (the text layer, when there is one — a
 photographed page has none and there is no OCR here). Whole text, capped at
-20,000 characters; the median zapisnik is 5,014, so the cap catches 42
+20,000 characters, and a PDF is checked before it is parsed: one whose forms
+draw themselves, or that unpacks to far more than its size, is refused, because
+the parser would take the whole program down with it; the median zapisnik is 5,014, so the cap catches 42
 documents out of 365 and the 1.6 MB outlier that would otherwise outweigh a
 month of conversation. Cost on the 450,817-message export: **2.49 MB added to a
 65.4 MB digest, and about four seconds.**
@@ -561,9 +579,10 @@ Re-record with `save.bat baseline record` **only** for a change that is meant to
 alter the output, and read the diff first.
 
 **Neither corpus goes into git**, and neither does the baseline: both are
-verbatim chat history from real people. The committed fixtures
-(`tga-report/tests/fixture.stats.json`, `tests/synthetic/`) are hand-written and
-name nobody, which is why they can be committed and run on a fresh clone with no
+verbatim chat history from real people. The committed
+`tga-report/tests/fixture.stats.json` is a real stats dump scrubbed by
+`tools/make_fixture.py`, and `tests/synthetic/` is hand-written. Neither names
+anybody, which is why they can be committed and run on a fresh clone with no
 drives. They catch drift; they do not claim correctness.
 
 `.gitattributes` forces `-text` on every golden and on the two asset files,
@@ -598,7 +617,7 @@ notes layouts. Those are facts about behaviour, not about provenance.
   timeline is a real feature and was not this change.
 - **The notes still only cover one month of one topic of one archive.** The
   machinery is finished and proven; what is missing is writing more of them.
-  `tga <folder> --digest` produces what a model reads, `analysis/EVENTS.md`
+  `TelegramTools analyse <folder> --digest` produces what a model reads, `analysis/EVENTS.md`
   tells it the shape, and `--from-stats ... --notes ...` re-renders in a second
   without touching the export.
 - **The language handshake — decided against, 2026-10-13: reports are
@@ -618,6 +637,6 @@ notes layouts. Those are facts about behaviour, not about provenance.
   one lookup, so wiring it in stays mechanical. Since the merge into
   TelegramTools both halves are in one repository; `TELEGRAMTOOLS.md` phase 3
   carries it.
-- **`reference/`** still holds the recorded output of the deleted Python
-  harness. Nothing reads it; it can be deleted whenever you like.
-- No `origin` remote; `save.bat push` says so and stops.
+- **`reference/` must not be deleted.** It is the text half of the reference
+  Desktop export, which the exporter's replay legs are compared against, and
+  `tga-read`'s real-data test falls back to it. See "The oracle" in `CLAUDE.md`.

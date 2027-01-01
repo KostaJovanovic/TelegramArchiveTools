@@ -58,7 +58,7 @@ pub fn masthead(stats: &Stats, nav: &[(&str, &str)]) -> String {
          {}</header>{bar}",
         esc(&info.name),
         thousands(info.messages as i64),
-        plural(topics, "", "s"),
+        plural(topics),
         glance(stats),
     )
 }

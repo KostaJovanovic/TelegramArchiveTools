@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Datelike, NaiveDate, Timelike};
+use chrono::{NaiveDate, Timelike};
 use tga_read::{Export, Msg};
 use tga_stats::{
     human_bytes, Activity, Award, Busiest, Churn, ChurnEvent, Figure, Person, Streak, Superlative,
@@ -15,13 +15,13 @@ use tga_stats::{
 };
 
 use crate::identity::People;
-use crate::util::{round1, stamp_minutes, Counter};
+use crate::util::{month_of, round1, stamp_minutes, Counter};
 
 /// Actions that add or remove somebody, as Desktop names them.
 pub(crate) const JOIN_ACTIONS: &[&str] = &[
     "join_group_by_link",
+    "join_group_by_request",
     "invite_members",
-    "invite_to_group_call",
 ];
 pub(crate) const LEAVE_ACTIONS: &[&str] = &["remove_members"];
 
@@ -289,12 +289,10 @@ pub fn streaks(export: &Export, people: &People) -> Option<Streak> {
 /// messages in the history record joins and removals as they happened, but
 /// only the ones Telegram announced.
 pub fn churn(export: &Export, people: &People, activity: &Activity) -> Churn {
-    let month_of = |year: i32, month: u32| format!("{year:04}-{month:02}");
-
     let mut joined: Counter<String> = Counter::new();
     for member in &export.roster {
         if let Some(when) = member.joined {
-            joined.bump(month_of(when.year(), when.month()));
+            joined.bump(month_of(&when));
         }
     }
 
@@ -305,7 +303,7 @@ pub fn churn(export: &Export, people: &People, activity: &Activity) -> Churn {
         if !msg.service {
             continue;
         }
-        let month = month_of(msg.when.year(), msg.when.month());
+        let month = month_of(&msg.when);
         let is_join = JOIN_ACTIONS.contains(&msg.action.as_str());
         let is_leave = !is_join && LEAVE_ACTIONS.contains(&msg.action.as_str());
         if !is_join && !is_leave {
@@ -340,10 +338,7 @@ pub fn churn(export: &Export, people: &People, activity: &Activity) -> Churn {
         if key.is_empty() {
             continue;
         }
-        speaking
-            .entry(month_of(msg.when.year(), msg.when.month()))
-            .or_default()
-            .insert(key);
+        speaking.entry(month_of(&msg.when)).or_default().insert(key);
     }
 
     let mut months: Vec<String> = activity
@@ -487,6 +482,29 @@ mod tests {
         assert_eq!(out[0].value, "50%");
 
         assert!(awards(&rows, 81).is_empty(), "nobody clears the floor");
+    }
+
+    #[test]
+    fn being_let_in_is_joining_and_being_called_is_not() {
+        let service = |id, action: &str| {
+            let mut m = msg(id, "user1", at(1, 10, 0), None);
+            m.service = true;
+            m.action = action.into();
+            m
+        };
+        let export = export(vec![
+            service(1, "join_group_by_request"),
+            service(2, "invite_to_group_call"),
+        ]);
+        let people = People::new(&export);
+        let activity = crate::activity::compute(&export, &people);
+        let out = churn(&export, &people, &activity);
+        assert_eq!(out.announced_joins, [1]);
+        assert_eq!(out.events.len(), 1);
+        // And the group's log has the call and not the arrival.
+        let log = crate::history::compute(&export, &people, &export.by_id());
+        assert_eq!(log.events.len(), 1);
+        assert_eq!(log.events[0].action, "invite_to_group_call");
     }
 
     #[test]

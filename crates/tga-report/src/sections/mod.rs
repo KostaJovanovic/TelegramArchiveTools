@@ -27,8 +27,6 @@ pub const WIDTH: f64 = 1120.0;
 /// number as every other long list ([`charts::CLIP`]). `report.js` carries it
 /// too, as `SHOWN`, because the people table re-cuts itself when filtered.
 const PEOPLE_SHOWN: usize = charts::CLIP;
-/// The matrix is unreadable past this, and the network diagram says the rest.
-const MATRIX_PEOPLE: usize = 16;
 
 /// Peer key -> display name, for the two charts that label by key.
 pub type Names = HashMap<String, String>;
@@ -247,6 +245,17 @@ fn table_all(headers: &[(&str, bool)], rows: &[Vec<String>]) -> String {
     table_rows(headers, rows, usize::MAX)
 }
 
+/// A cell whose text does not sort as it reads — a size, a wait, a date — with
+/// the value that does. Under a numeric header that is a number; under a text
+/// one, text in order, which an ISO date and a zero-padded number are.
+fn sorts_as(value: impl std::fmt::Display, shown: &str) -> String {
+    format!(
+        "<span data-v=\"{}\">{}</span>",
+        esc(&value.to_string()),
+        esc(shown)
+    )
+}
+
 /// Whether a table becomes a stack of cards on a phone: four columns or
 /// more, or any text column after the first. Two short columns — a tag and
 /// its count — read better left as a table.
@@ -349,10 +358,8 @@ fn data_view(label: &str, table: &str) -> String {
     )
 }
 
-fn plural(count: i64, singular: &str, plural: &str) -> &'static str {
-    // Returns one of two `'static` words rather than a formatted string,
-    // because every call site is inside a `format!` already.
-    let _ = (singular, plural);
+/// The `s` a counted word takes, for a call site inside a `format!`.
+fn plural(count: i64) -> &'static str {
     if count == 1 {
         ""
     } else {
@@ -510,6 +517,14 @@ mod tests {
         assert!(cut.ends_with("</table></div><button class=\"more\" type=\"button\" data-cut=\"7\">Show 2 more</button>"));
         let whole = table_all(&[("N", true)], &rows);
         assert!(!whole.contains("cut") && !whole.contains("<button"));
+    }
+
+    #[test]
+    fn a_size_carries_the_number_it_sorts_by() {
+        assert_eq!(
+            sorts_as(1_572_864, "1.5 MB"),
+            "<span data-v=\"1572864\">1.5 MB</span>"
+        );
     }
 
     #[test]

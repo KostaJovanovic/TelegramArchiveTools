@@ -476,7 +476,8 @@ td.emo.two{text-align:right}
   td.name{min-width:0}
 
   /* The people table folds to a line a person: rank, name, messages. A tap
-     opens the rest underneath as label and value. */
+     opens the rest underneath as label and value. With no script there is
+     nothing to tap, so every row is open. */
   table.rows{display:block}
   table.rows thead{display:none}
   table.rows tbody{display:block}
@@ -484,18 +485,21 @@ td.emo.two{text-align:right}
     display:grid;grid-template-columns:28px minmax(0,1fr) auto;column-gap:10px;
     align-items:baseline;padding:8px 0;border-bottom:1px solid var(--rule);cursor:pointer;
   }
+  html:not(.js) table.rows tr.overflow{display:grid!important}
   table.rows td{display:none;border:0;padding:0}
   table.rows td+td{padding-left:0}
   table.rows td.k{display:block}
-  table.rows tr.open td[data-l]:not(.k){
+  /* Beside the name, though the presence row comes before it in an open row. */
+  table.rows td.n.k{grid-area:1 / 3}
+  :is(table.rows tr.open,html:not(.js) table.rows tr) td[data-l]:not(.k){
     display:flex;justify-content:space-between;gap:12px;grid-column:2 / 4;
     font-size:12.5px;padding:3px 0 0;
   }
-  table.rows tr.open td[data-l]:not(.k)::before{
+  :is(table.rows tr.open,html:not(.js) table.rows tr) td[data-l]:not(.k)::before{
     content:attr(data-l);color:var(--muted);font-family:'Geist','Segoe UI',system-ui,sans-serif;
   }
-  table.rows tr.open td:empty{display:none}
-  table.rows tr.open td.presence{display:block;grid-column:2 / 4;padding-top:6px;width:auto}
+  :is(table.rows tr.open,html:not(.js) table.rows tr) td:empty{display:none}
+  :is(table.rows tr.open,html:not(.js) table.rows tr) td.presence{display:block;grid-column:2 / 4;padding-top:6px;width:auto}
   table.rows tbody tr:hover td{background:none}
   table.vs td.n{width:auto}
   td.vsbar{width:28%}

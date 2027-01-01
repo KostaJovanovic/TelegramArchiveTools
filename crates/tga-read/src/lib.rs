@@ -57,6 +57,9 @@ pub struct Reaction {
     /// list. It caps at three per *message* unless the export asked for the
     /// full one, and people who react anonymously are in it at no setting.
     pub named: Vec<String>,
+    /// What each of `named` was called, in the same order. For somebody who
+    /// reacts and never posts it is the only name the export has.
+    pub names: Vec<String>,
 }
 
 /// Desktop's `poll` object: the question, and each answer with its tally.
@@ -92,6 +95,9 @@ pub struct Msg {
     pub chars: usize,
     pub words: usize,
     pub reply_to: Option<i64>,
+    /// `reply_to_peer_id`: the chat the replied-to message is in, when the
+    /// export names one. See [`own_replies`].
+    pub reply_peer: String,
     pub forward_from: String,
     pub forward_id: String,
     pub media: String,
@@ -189,6 +195,12 @@ pub struct Export {
     pub topics: Vec<Topic>,
     pub msgs: Vec<Msg>,
     pub roster: Vec<Member>,
+    /// People who were on the member list once and are not on the current one.
+    ///
+    /// Only a database has any: it keeps everybody it has ever seen, where
+    /// `participants.json` is rewritten whole. They are people with a name and
+    /// a handle, and never members: no member count may include them.
+    pub past_members: Vec<Member>,
     /// `None` when the export wrote no roster at all, which is a different
     /// thing from a roster it knows is short.
     pub roster_complete: Option<bool>,
@@ -245,6 +257,7 @@ impl Export {
         let handle_of: std::collections::HashMap<String, String> = self
             .roster
             .iter()
+            .chain(&self.past_members)
             .filter(|m| !m.username.is_empty())
             .map(|m| (m.key.clone(), format!("@{}", m.username)))
             .collect();
@@ -264,6 +277,7 @@ impl Export {
         let names = self
             .roster
             .iter()
+            .chain(&self.past_members)
             .map(|m| (&m.key, &m.name))
             .chain(self.msgs.iter().map(|m| (&m.sender, &m.name)));
         for (key, name) in names {
@@ -290,7 +304,7 @@ impl Export {
                 }
             };
 
-        for member in &mut self.roster {
+        for member in self.roster.iter_mut().chain(&mut self.past_members) {
             swap(&mut member.name, &handle_of, &member.key);
         }
         for msg in &mut self.msgs {
@@ -603,6 +617,7 @@ pub fn one(raw: &Value, topic: usize, root: Option<i64>) -> Option<Msg> {
         emoji: emoji_runs(&text),
         text,
         reply_to: parent,
+        reply_peer: as_text(raw.get("reply_to_peer_id")),
         forward_from: as_text(raw.get("forwarded_from")),
         forward_id: as_text(raw.get("forwarded_from_id")),
         media: media_kind(raw),
@@ -676,19 +691,20 @@ pub fn one(raw: &Value, topic: usize, root: Option<i64>) -> Option<Msg> {
                     }
                 }
             };
-            let named = match entry.get("recent") {
+            let (named, names) = match entry.get("recent") {
                 Some(Value::Array(recent)) => recent
                     .iter()
                     .filter(|r| r.is_object())
-                    .map(|r| as_text(r.get("from_id")))
-                    .filter(|s| !s.is_empty())
-                    .collect(),
-                _ => Vec::new(),
+                    .map(|r| (as_text(r.get("from_id")), as_text(r.get("from"))))
+                    .filter(|(key, _)| !key.is_empty())
+                    .unzip(),
+                _ => (Vec::new(), Vec::new()),
             };
             out.reactions.push(Reaction {
                 emoji,
                 count: as_int(entry.get("count")),
                 named,
+                names,
             });
         }
     }
@@ -816,6 +832,24 @@ pub fn imply_senders(msgs: &mut [Msg], topic: &Topic, chat_name: &str) {
         msg.sender = key.clone();
         if msg.name.is_empty() {
             msg.name = chat_name.to_string();
+        }
+    }
+}
+
+/// Drop a reply to a message in another chat.
+///
+/// Its id belongs to that chat, and here it names whatever local message
+/// happens to have the same number. `reply_to_peer_id` is a peer key, and the
+/// header's `id` the same number without its prefix.
+///
+/// **Public for the same reason as [`imply_senders`].**
+pub fn own_replies(msgs: &mut [Msg], topic: &Topic) {
+    for msg in msgs.iter_mut().filter(|m| !m.reply_peer.is_empty()) {
+        let id = msg
+            .reply_peer
+            .trim_start_matches(|c: char| c.is_alphabetic());
+        if id.parse().ok() != topic.chat_id {
+            msg.reply_to = None;
         }
     }
 }
@@ -1098,6 +1132,7 @@ pub fn load(root: &Path, mut progress: Option<Progress<'_>>) -> Result<Export> {
                 msg.reply_to = None;
             }
         }
+        own_replies(&mut export.msgs[start..], &topic);
         topic.messages = export.msgs.len() - start;
         imply_senders(
             &mut export.msgs[start..],
@@ -1144,7 +1179,9 @@ pub fn combine(name: String, root: PathBuf, exports: Vec<Export>) -> Export {
         root,
         ..Default::default()
     };
+    let id = |m: &Member| m.key.strip_prefix("user").unwrap_or(&m.key).to_string();
     let mut seen = HashSet::new();
+    let mut past = Vec::new();
     let mut complete = Some(true);
     let mut capped = Some(false);
     let mut every_listed = !exports.is_empty();
@@ -1171,14 +1208,17 @@ pub fn combine(name: String, root: PathBuf, exports: Vec<Export>) -> Export {
             out.msgs.push(msg);
         }
         for member in export.roster {
-            let id = member.key.strip_prefix("user").unwrap_or(&member.key);
-            if seen.insert(id.to_string()) {
+            if seen.insert(id(&member)) {
                 out.roster.push(member);
             }
         }
+        past.extend(export.past_members);
         complete = complete.zip(export.roster_complete).map(|(a, b)| a && b);
         capped = capped.zip(export.roster_capped).map(|(a, b)| a || b);
     }
+    // Somebody who left one chat and is still in another is a member here.
+    past.retain(|m| seen.insert(id(m)));
+    out.past_members = past;
     out.roster_complete = complete;
     out.roster_capped = capped;
     out.members_count = every_listed.then_some(out.roster.len() as i64);
@@ -1232,6 +1272,20 @@ mod tests {
         );
         assert_eq!(all.roster.len(), 3, "a member of both is one member");
         assert_eq!(all.members_count, Some(3), "not 99 + 99");
+        // user1 left A and is still in B; user9 left A for good.
+        let mut left = chat("A", "a", &[json!("user2")]);
+        left.past_members = ["user1", "user9"]
+            .iter()
+            .filter_map(|id| member(&json!({"id": id, "name": "x"})))
+            .collect();
+        let moved = combine(
+            "All".into(),
+            PathBuf::new(),
+            vec![left, chat("B", "b", &[json!("user1")])],
+        );
+        assert_eq!(moved.members_count, Some(2));
+        assert_eq!(moved.past_members.len(), 1);
+        assert_eq!(moved.past_members[0].key, "user9");
         let unlisted = combine(
             "All".into(),
             PathBuf::new(),
@@ -1250,6 +1304,20 @@ mod tests {
             );
         }
         assert_eq!(all.roster_complete, Some(true));
+    }
+
+    #[test]
+    fn a_reply_into_another_chat_is_not_a_reply_to_the_local_message_of_that_number() {
+        let topic = header_topic(&json!({"name": "t", "id": 42}), 0, PathBuf::new());
+        let reply = |peer: Value| {
+            let raw = msg(json!({"reply_to_message_id": 5, "reply_to_peer_id": peer}));
+            let mut msgs = [one(&raw, 0, None).unwrap()];
+            own_replies(&mut msgs, &topic);
+            msgs[0].reply_to
+        };
+        assert_eq!(reply(json!("channel9")), None);
+        assert_eq!(reply(json!("channel42")), Some(5), "this chat, spelled out");
+        assert_eq!(reply(Value::Null), Some(5), "named by no chat: this one");
     }
 
     fn msg(extra: Value) -> Value {

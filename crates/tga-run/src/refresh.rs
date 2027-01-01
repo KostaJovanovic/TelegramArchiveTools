@@ -244,7 +244,8 @@ pub struct Written {
     pub people: usize,
     pub events: usize,
     /// The digest could not be written. Said, not failed over: the report is
-    /// the thing that was asked for, as in a single run.
+    /// the thing that was asked for, as in a single run. Or, over several
+    /// exports, one that was left out; see [`together`].
     pub warning: Option<String>,
 }
 
@@ -335,6 +336,11 @@ pub fn together_path(root: &Path) -> PathBuf {
 /// [`tga_read::combine`]: each chat is a topic, a person in several chats is
 /// one person. The notes are the ones in `root`. No digest: a digest is one
 /// chat's, and each chat's own run writes it.
+///
+/// **A chat that is there twice is counted once**, and the one left out is named
+/// in the warning. Two exports are the same chat when the id inside them is, the
+/// rule a sync finds its database by. The database stands over a folder, since
+/// it keeps what was deleted and edited; otherwise the newest does.
 pub fn together(
     root: &Path,
     targets: &[Target],
@@ -342,7 +348,10 @@ pub fn together(
     options: &tga_report::Options,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<Written> {
-    let mut exports = Vec::with_capacity(targets.len());
+    let chat = |e: &tga_read::Export| e.topics.iter().find_map(|t| t.chat_id);
+    let rank = |t: &Target| (matches!(t.source, Source::Database(_)), t.changed);
+    let mut exports: Vec<(&Target, tga_read::Export)> = Vec::with_capacity(targets.len());
+    let mut left_out = Vec::new();
     for target in targets {
         let each: tga_read::Progress<'_> = &mut *progress;
         let mut export = match &target.source {
@@ -353,8 +362,21 @@ pub fn together(
         if export.name.is_empty() {
             export.name = target.name();
         }
-        exports.push(export);
+        let twin =
+            chat(&export).and_then(|id| exports.iter().position(|(_, e)| chat(e) == Some(id)));
+        let extra = match twin {
+            None => {
+                exports.push((target, export));
+                continue;
+            }
+            Some(at) if rank(target) > rank(exports[at].0) => {
+                std::mem::replace(&mut exports[at], (target, export)).0
+            }
+            Some(_) => target,
+        };
+        left_out.push(extra.path().display().to_string());
     }
+    let exports = exports.into_iter().map(|(_, export)| export).collect();
     let out = together_path(root);
     let name = name_of(&Source::Folder(root.to_path_buf()));
     let mut export = tga_read::combine(name, root.to_path_buf(), exports);
@@ -379,7 +401,12 @@ pub fn together(
         topics: export.topics.len(),
         people: stats.people.speakers,
         events: notes.events.len(),
-        warning: None,
+        warning: (!left_out.is_empty()).then(|| {
+            format!(
+                "a chat was there twice and is counted once; left out: {}",
+                left_out.join(", ")
+            )
+        }),
     })
 }
 
@@ -556,6 +583,12 @@ mod tests {
             std::fs::create_dir_all(base.join(name)).unwrap();
             std::fs::copy(&synthetic, base.join(name).join("result.json")).unwrap();
         }
+        // B is another chat: the same export under another id.
+        let b = base.join("B").join("result.json");
+        let other = std::fs::read_to_string(&b)
+            .unwrap()
+            .replace("1234567890", "1234567891");
+        std::fs::write(&b, other).unwrap();
         let options = tga_report::Options {
             embed_fonts: false,
             ..Default::default()
@@ -566,7 +599,25 @@ mod tests {
         assert_eq!(all.messages, single.messages * 2);
         assert_eq!(all.out, base.join("tga-run-refresh-together report.html"));
         assert!(all.out.is_file());
+        assert_eq!(all.warning, None);
         assert_eq!(library(&base).len(), 2, "the combined report is not a row");
+
+        // The same chat again, in an older folder: counted once, and named.
+        let copy = base.join("A again").join("result.json");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::copy(&synthetic, &copy).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(86_400))
+            .unwrap();
+        let rows = library(&base);
+        assert_eq!(rows.len(), 3);
+        let all = together(&base, &rows, false, &options, &mut |_, _, _| {}).expect("together");
+        assert_eq!(all.messages, single.messages * 2);
+        let warning = all.warning.expect("a warning");
+        assert!(warning.contains("A again") && !warning.contains(", "));
         let _ = std::fs::remove_dir_all(&base);
     }
 

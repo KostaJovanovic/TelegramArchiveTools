@@ -260,8 +260,8 @@ pub struct People {
     /// at a table they are not in. They are [`quiet_unlisted`](Self::quiet_unlisted).
     /// A dump recorded before the split has both in this one.
     pub silent_members: usize,
-    /// People the history names — a reaction, a join, a rename — who never
-    /// posted and are not on the member list.
+    /// People the history names — a reaction, a join, a rename — or an older
+    /// member list did, who never posted and are not on the member list.
     ///
     /// With no member list at all this is everybody who never posted, and the
     /// Members section lists them by name; with one, no table on the page has a
@@ -412,9 +412,16 @@ pub struct Conversation {
     pub slowest: Vec<Latency>,
     /// Directed: author of the reply -> author of the parent. A reply to your
     /// own message is dropped, or the loudest person becomes their own closest
-    /// correspondent.
+    /// correspondent. Only the links among the people in [`matrix`](Self::matrix),
+    /// and the strongest link of all; a dump recorded before `matrix` has the
+    /// 400 strongest instead.
     pub edges: Vec<Edge>,
+    /// The 400 strongest. No figure is drawn from these.
     pub reaction_edges: Vec<Edge>,
+    /// Who the matrix shows: the [`MATRIX_PEOPLE`] with the most replies sent
+    /// and received, counted over every link, most first.
+    #[serde(default)]
+    pub matrix: Vec<String>,
     pub sessions: usize,
     /// A pause longer than this ends the session. Stated rather than hidden in
     /// a comparison, so the reader can disagree with it.
@@ -463,6 +470,10 @@ pub struct Session {
 // ---------------------------------------------------------------------------
 // graph
 // ---------------------------------------------------------------------------
+
+/// How many people the who-answers-whom matrix shows. It is unreadable past
+/// this, and the network diagram says the rest.
+pub const MATRIX_PEOPLE: usize = 16;
 
 /// Who talks to whom, laid out as a diagram.
 ///

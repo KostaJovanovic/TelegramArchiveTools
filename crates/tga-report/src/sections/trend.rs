@@ -109,7 +109,7 @@ fn leaders(trends: &Trends) -> String {
             "{} different people were the loudest in some month; the lead changed hands {} time{}.",
             thousands(distinct.len() as i64),
             thousands(changes as i64),
-            plural(changes as i64, "", "s")
+            plural(changes as i64)
         ),
         "The person who sent the most messages that month, and their share of it.",
         &table(
