@@ -310,6 +310,7 @@ pub fn location_of(media: &tl::enums::MessageMedia) -> Option<(Value, Option<i32
     let (geo, period) = match media {
         tl::enums::MessageMedia::Geo(g) => (&g.geo, None),
         tl::enums::MessageMedia::GeoLive(g) => (&g.geo, Some(g.period)),
+        tl::enums::MessageMedia::Venue(v) => (&v.geo, None),
         _ => return None,
     };
     let tl::enums::GeoPoint::Point(p) = geo else {
@@ -321,6 +322,62 @@ pub fn location_of(media: &tl::enums::MessageMedia) -> Option<(Value, Option<i32
     out.insert("latitude".into(), json!(coord(p.lat)));
     out.insert("longitude".into(), json!(coord(p.long)));
     Some((Value::Object(out), period))
+}
+
+/// The keys of a contact, a venue or a die, which are not files and so fell
+/// through `plan::classify` like a poll once did. A venue's point is
+/// [`location_of`]'s.
+///
+/// The names are Desktop's, from `order.rs`; the reference holds none of the
+/// three, so no leg checks them. A contact's vCard is not written: Desktop
+/// saves it as a file of its own.
+pub fn card_of(media: &tl::enums::MessageMedia) -> Vec<(&'static str, Value)> {
+    use tl::enums::MessageMedia as M;
+    match media {
+        M::Contact(c) => vec![(
+            "contact_information",
+            json!({
+                "first_name": c.first_name,
+                "last_name": c.last_name,
+                "phone_number": c.phone_number,
+            }),
+        )],
+        M::Venue(v) => vec![
+            ("place_name", json!(v.title)),
+            ("address", json!(v.address)),
+        ],
+        M::Dice(d) => vec![
+            ("dice_emoji", json!(d.emoticon)),
+            ("dice_value", json!(d.value)),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// What kind of media this is, when the export has no key for it, so a run can
+/// say how many it left out. Never what it holds.
+pub(crate) fn unconverted(media: &tl::enums::MessageMedia) -> Option<&'static str> {
+    use tl::enums::MessageMedia as M;
+    Some(match media {
+        M::Game(_) => "game",
+        M::Invoice(_) => "invoice",
+        M::Story(_) => "story",
+        M::Giveaway(_) | M::GiveawayResults(_) => "giveaway",
+        M::PaidMedia(_) => "paid media",
+        M::ToDo(_) => "to-do list",
+        M::VideoStream(_) => "video stream",
+        M::Unsupported => "unsupported",
+        M::Empty
+        | M::Photo(_)
+        | M::Document(_)
+        | M::WebPage(_)
+        | M::Geo(_)
+        | M::GeoLive(_)
+        | M::Venue(_)
+        | M::Contact(_)
+        | M::Dice(_)
+        | M::Poll(_) => return None,
+    })
 }
 
 /// Desktop's coordinate precision: six decimal places.
@@ -1189,6 +1246,51 @@ mod tests {
         ))
         .expect("a live point");
         assert_eq!(period, Some(28_800));
+    }
+
+    #[test]
+    fn a_contact_a_venue_and_a_die_are_written_and_the_rest_is_counted() {
+        use tl::enums::MessageMedia as M;
+        let keys = |m: &M| card_of(m).into_iter().collect::<HashMap<_, _>>();
+        let contact = M::Contact(tl::types::MessageMediaContact {
+            phone_number: "381641234567".into(),
+            first_name: "Ana".into(),
+            last_name: "B".into(),
+            vcard: String::new(),
+            user_id: 7,
+        });
+        assert_eq!(
+            keys(&contact)["contact_information"],
+            json!({"first_name": "Ana", "last_name": "B", "phone_number": "381641234567"})
+        );
+        let venue = M::Venue(tl::types::MessageMediaVenue {
+            geo: tl::enums::GeoPoint::Point(tl::types::GeoPoint {
+                long: 20.5,
+                lat: 44.5,
+                access_hash: 0,
+                accuracy_radius: None,
+            }),
+            title: "Trg".into(),
+            address: "Beograd".into(),
+            provider: String::new(),
+            venue_id: String::new(),
+            venue_type: String::new(),
+        });
+        assert_eq!(keys(&venue)["place_name"], "Trg");
+        assert_eq!(keys(&venue)["address"], "Beograd");
+        assert_eq!(location_of(&venue).expect("its point").0["latitude"], 44.5);
+        let die = M::Dice(tl::types::MessageMediaDice {
+            value: 5,
+            emoticon: "🎲".into(),
+            game_outcome: None,
+        });
+        assert_eq!(keys(&die)["dice_emoji"], "🎲");
+        assert_eq!(keys(&die)["dice_value"], 5);
+        for written in [&contact, &venue, &die] {
+            assert_eq!(unconverted(written), None);
+        }
+        assert_eq!(unconverted(&M::Unsupported), Some("unsupported"));
+        assert!(card_of(&M::Unsupported).is_empty());
     }
 
     #[test]

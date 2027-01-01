@@ -66,6 +66,14 @@ impl<'a> ChatExporter<'a> {
                         }
                         out = tgx_format::order::ordered(&out);
                     }
+                    let card = convert::card_of(media);
+                    if !card.is_empty() {
+                        out.extend(card.into_iter().map(|(k, v)| (k.to_string(), v)));
+                        out = tgx_format::order::ordered(&out);
+                    }
+                    if let Some(kind) = convert::unconverted(media) {
+                        *self.unconverted.entry(kind).or_default() += 1;
+                    }
                 }
                 if let Some(r) = &m.reactions {
                     let tl::enums::MessageReactions::Reactions(r) = r;

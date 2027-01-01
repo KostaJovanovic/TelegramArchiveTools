@@ -11,8 +11,8 @@
 //! The resume loop exists so a long `FloodWait` mid-history resumes instead of
 //! aborting, and gives up only after [`MAX_STALLED_WAITS`] waits with **no
 //! progress** — a wait that moved the cursor forward resets the counter. A
-//! Telegram server error that outlasts `client::Patient` resumes the same way,
-//! after [`UNAVAILABLE_PAUSE`].
+//! Telegram server error that outlasts `client::Patient`, and a connection that
+//! dropped, resume the same way, after [`UNAVAILABLE_PAUSE`].
 
 use crate::cancel::Cancel;
 use crate::client::ChatInfo;
@@ -53,6 +53,17 @@ pub const MAX_STALLED_WAITS: u32 = 10;
 /// still ends the chat — about seven minutes in, with everything read so far
 /// kept.
 pub const UNAVAILABLE_PAUSE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long to wait before asking for the same page again, or `None` when
+/// asking again is no use. Every reader of a history resumes by this rule,
+/// counting its waits against [`MAX_STALLED_WAITS`].
+pub(crate) fn resume_after(e: &EnrichError) -> Option<std::time::Duration> {
+    match e {
+        EnrichError::Transient(d) => Some(*d),
+        EnrichError::Unavailable(_) | EnrichError::Offline(_) => Some(UNAVAILABLE_PAUSE),
+        _ => None,
+    }
+}
 
 /// How many bytes of files the database ingest stores between commits.
 ///
@@ -265,11 +276,13 @@ pub fn detail_wanted() -> bool {
 /// is producing a complete standalone folder. If Database mode did that too it
 /// would cost exactly as much and save nothing.
 ///
-/// A first sync reads everything (`stored == 0`): there is nothing to window
-/// against, and windowing anyway would store the newest few hundred messages of
-/// a chat and call the archive done.
-pub fn reads_a_window(database_mode: bool, reread_all: bool, stored: i64) -> bool {
-    database_mode && !reread_all && stored > 0
+/// **Until one full read has finished, every sync reads everything**
+/// (`read_whole`, from [`tgx_archive::Store::read_whole`]). The test was
+/// whether anything was stored, and the downloads start only after the whole
+/// read: a first sync stopped in between had every message and none of their
+/// files, and each later window passed the old ones by for good.
+pub fn reads_a_window(database_mode: bool, reread_all: bool, read_whole: bool) -> bool {
+    database_mode && !reread_all && read_whole
 }
 
 /// Is this file worth fetching in Database mode?
@@ -287,6 +300,45 @@ pub fn reads_a_window(database_mode: bool, reread_all: bool, stored: i64) -> boo
 /// run has already promised.
 fn worth_fetching(file_id: i64, already_queued: bool, already_stored: bool) -> bool {
     file_id != 0 && !already_queued && !already_stored
+}
+
+/// Link one message to each of its files, and answer the jobs still to run.
+///
+/// **The link does not wait for the bytes, and does not depend on a job.** A
+/// file sent again gets no job of its own, and a link made after the download
+/// therefore reached only the first message to carry it. A link whose bytes
+/// never arrive has no blob behind it, which every reader shows as "not saved".
+async fn link_and_filter(
+    store: &tgx_archive::Store,
+    chat_id: i64,
+    fresh: Vec<PendingDownload>,
+    queued: &mut HashSet<(i64, &'static str)>,
+) -> Result<Vec<PendingDownload>, tgx_archive::Error> {
+    let mut wanted = Vec::new();
+    for pending in fresh {
+        let job = &pending.job;
+        // A stripped thumbnail: no file of Telegram's, and never archived.
+        if job.file_id == 0 {
+            continue;
+        }
+        store
+            .link_media(
+                chat_id,
+                job.message_id,
+                job.role,
+                job.file_id,
+                job.kind,
+                &job.dest,
+            )
+            .await?;
+        let key = (job.file_id, job.kind);
+        let stored = store.has_blob(job.file_id, job.kind).await?;
+        if worth_fetching(job.file_id, queued.contains(&key), stored) {
+            queued.insert(key);
+            wanted.push(pending);
+        }
+    }
+    Ok(wanted)
 }
 
 /// A setting, spelled the way a log reader wants to read it.
@@ -316,8 +368,11 @@ fn topic_head(t: &Topic) -> Map<String, Value> {
     if !t.created_by.is_empty() {
         head.insert("topic_created_by".into(), json!(t.created_by));
     }
-    if let Some((date, _)) = tgx_format::date_pair(t.created_date) {
-        head.insert("topic_created".into(), json!(date));
+    // General is synthesised, not listed, so it has no date: 0, not the epoch.
+    if t.created_date != 0 {
+        if let Some((date, _)) = tgx_format::date_pair(t.created_date) {
+            head.insert("topic_created".into(), json!(date));
+        }
     }
     // A string, as Desktop's own extension fields carry ids: a 64-bit
     // document id does not survive a JSON reader that parses numbers as
@@ -509,8 +564,6 @@ struct Ingest {
     file_id: i64,
     kind: &'static str,
     mime_type: String,
-    role: &'static str,
-    message_id: i64,
     /// Bytes that came inside the message rather than off the wire. Never
     /// archived — see `plan.rs`.
     inline: bool,
@@ -532,8 +585,6 @@ impl Ingest {
             file_id: job.file_id,
             kind: job.kind,
             mime_type: job.mime_type.clone(),
-            role: job.role,
-            message_id: job.message_id,
             inline: job.inline_bytes.is_some(),
             file_name: job
                 .dest
@@ -625,6 +676,9 @@ pub struct ChatExporter<'a> {
     /// every run — a picture belongs in the database of a chat its owner is
     /// in, not in every chat after it in the queue.
     faces: crate::userpics::Faces,
+    /// How many of this chat's messages carried media no key exists for, by
+    /// kind. Cleared with `faces`.
+    unconverted: std::collections::BTreeMap<&'static str, usize>,
 }
 
 impl<'a> ChatExporter<'a> {
@@ -641,6 +695,7 @@ impl<'a> ChatExporter<'a> {
             store: None,
             archive_at: None,
             faces: Default::default(),
+            unconverted: Default::default(),
         }
     }
 
@@ -882,6 +937,7 @@ impl<'a> ChatExporter<'a> {
         // seventh chat of a queue reported 300,410 contacts.
         self.names.aliased = Default::default();
         self.faces = Default::default();
+        self.unconverted = Default::default();
         // **Classic or Database — the two are a choice, not a set of ticks.**
         //
         // Classic writes Desktop's folders and re-reads the chat from the
@@ -1283,10 +1339,8 @@ impl<'a> ChatExporter<'a> {
             let (stored_all, stored_live) = store.message_count(chat.id).await?;
             result.db_archived = stored_all as usize;
             first_sync = stored_all == 0;
-            // A first sync has nothing to window against, so it reads
-            // everything — otherwise a fresh archive would store the newest 500
-            // messages of a chat and call itself done.
-            result.windowed = reads_a_window(db, self.settings.reread_all, stored_all);
+            let read_whole = store.read_whole(chat.id).await?;
+            result.windowed = reads_a_window(db, self.settings.reread_all, read_whole);
             if result.windowed {
                 start = store
                     .window_start(chat.id, self.settings.reread_window)
@@ -1309,13 +1363,15 @@ impl<'a> ChatExporter<'a> {
                     self.settings.reread_window
                 )));
             } else if db {
-                // Say *why*: the two causes look identical in the log otherwise,
+                // Say *why*: the causes look identical in the log otherwise,
                 // and a "Re-read the whole history" left ticked reads as the
                 // window being ignored.
                 progress(Progress::Log(format!(
                     "database: reading the whole history ({}), so every deletion is noticed",
                     if stored_all == 0 {
                         "nothing archived yet"
+                    } else if !read_whole {
+                        "no full read of this chat has finished yet"
                     } else {
                         "\"Re-read the whole history\" is on"
                     }
@@ -1576,29 +1632,13 @@ impl<'a> ChatExporter<'a> {
                             // A folder run keeps every job, because the folder
                             // has to be complete whatever the database already
                             // holds.
-                            //
-                            // `has_blob` alone is not enough: nothing reaches
-                            // `blobs` until the pool has run, so two messages
-                            // carrying the same file would both pass it and the
-                            // file would be downloaded twice. `queued_files` is
-                            // what this run has already promised to fetch.
-                            if db {
-                                if let Some(store) = &self.store {
-                                    let fresh: Vec<PendingDownload> = sink.jobs.split_off(before);
-                                    for pending in fresh {
-                                        let id = pending.job.file_id;
-                                        let kind = pending.job.kind;
-                                        let wanted = worth_fetching(
-                                            id,
-                                            queued_files.contains(&(id, kind)),
-                                            id != 0 && store.has_blob(id, kind).await?,
-                                        );
-                                        if wanted {
-                                            queued_files.insert((id, kind));
-                                            sink.jobs.push(pending);
-                                        }
-                                    }
-                                }
+                            // See [`link_and_filter`].
+                            if let Some(store) = &self.store {
+                                let fresh = sink.jobs.split_off(before);
+                                sink.jobs.extend(
+                                    link_and_filter(store, chat.id, fresh, &mut queued_files)
+                                        .await?,
+                                );
                             }
                         }
                         done += 1;
@@ -1612,42 +1652,38 @@ impl<'a> ChatExporter<'a> {
                         }
                     }
                     Ok(None) => break 'resume,
-                    Err(e) => match classify(&e) {
-                        EnrichError::Transient(d) => {
-                            stalled += 1;
-                            if stalled >= MAX_STALLED_WAITS {
-                                // `run` closes what we have before giving up,
-                                // or the buffered writes would be lost.
-                                return Err(ExportError::Stalled { waits: stalled });
-                            }
-                            progress(Progress::FloodWait {
-                                seconds: d.as_secs(),
+                    // A server error only gets here once `client::Patient` has
+                    // re-sent this page three times. Ending the chat on one
+                    // cost 74,000 messages of 122,487, and a dropped
+                    // connection ended it the same way. Resumed from the
+                    // cursor, against one no-progress budget.
+                    Err(e) => {
+                        let e = classify(&e);
+                        let Some(pause) = resume_after(&e) else {
+                            return Err(ExportError::Invocation(e.to_string()));
+                        };
+                        stalled += 1;
+                        if stalled >= MAX_STALLED_WAITS {
+                            // `run` closes what we have before giving up,
+                            // or the buffered writes would be lost.
+                            return Err(if e.is_transient() {
+                                ExportError::Stalled { waits: stalled }
+                            } else {
+                                ExportError::Invocation(format!(
+                                    "{e} — {stalled} times with no message in between"
+                                ))
                             });
-                            sleep_in_slices_until(d, cancel).await;
-                            continue 'resume;
                         }
-                        // Only reached once `client::Patient` has re-sent this
-                        // page three times. It fell to the arm below and ended
-                        // the chat: one `RPC_CALL_FAIL`, 48,312 messages into
-                        // 122,487. Resumed from the cursor instead, against the
-                        // same no-progress budget as a rate limit.
-                        EnrichError::Unavailable(name) => {
-                            stalled += 1;
-                            if stalled >= MAX_STALLED_WAITS {
-                                return Err(ExportError::Invocation(format!(
-                                    "Telegram kept failing on its side ({name}) — \
-                                     {stalled} times with no message in between"
-                                )));
+                        progress(if e.is_transient() {
+                            Progress::FloodWait {
+                                seconds: pause.as_secs(),
                             }
-                            progress(Progress::Log(format!(
-                                "Telegram failed on its side ({name}) — trying again in {}s",
-                                UNAVAILABLE_PAUSE.as_secs()
-                            )));
-                            sleep_in_slices_until(UNAVAILABLE_PAUSE, cancel).await;
-                            continue 'resume;
-                        }
-                        other => return Err(ExportError::Invocation(other.to_string())),
-                    },
+                        } else {
+                            Progress::Log(format!("{e} — trying again in {}s", pause.as_secs()))
+                        });
+                        sleep_in_slices_until(pause, cancel).await;
+                        continue 'resume;
+                    }
                 }
             }
         }
@@ -1743,6 +1779,16 @@ impl<'a> ChatExporter<'a> {
                  {kept} kept under your name for want of one"
             )));
         }
+        if !self.unconverted.is_empty() {
+            progress(Progress::Log(format!(
+                "not converted, their text kept without what was attached: {}",
+                self.unconverted
+                    .iter()
+                    .map(|(kind, n)| format!("{n} × {kind}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
         result.extra_requests += tally.requests;
         result.enrich_deferred += tally.deferred;
         progress(Progress::Log(format!(
@@ -1768,6 +1814,13 @@ impl<'a> ChatExporter<'a> {
         // throwing them away for the sake of the media nobody waited for.
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
+        }
+        // **Everything read is committed before the first download.** Left
+        // open, the transaction held the write lock and the last messages of
+        // the read for as long as the downloads took, and a crash in those
+        // hours lost them and the deletion marks.
+        if let Some(store) = &self.store {
+            store.commit_batch().await?;
         }
         // In topic order, so the transcript names the folders the same way on
         // every run.
@@ -1961,6 +2014,7 @@ impl<'a> ChatExporter<'a> {
                     .filter(|i| i.file_id != 0 && !i.inline && !missing.contains(i.dest.as_str()))
                     .collect();
                 let mut uncommitted = 0i64;
+                store.begin_batch().await?;
                 for (n, item) in storable.iter().enumerate() {
                     progress(Progress::Stage(Stage::Storing {
                         done: n,
@@ -1985,11 +2039,15 @@ impl<'a> ChatExporter<'a> {
                             }
                             _ => {
                                 let bytes = match tokio::fs::read(&path).await {
-                                    Ok(b) => b,
-                                    Err(e) => {
+                                    Ok(b) if !b.is_empty() => b,
+                                    read => {
+                                        let why = match read {
+                                            Ok(_) => "it is empty".to_string(),
+                                            Err(e) => e.to_string(),
+                                        };
                                         progress(Progress::Log(format!(
                                             "database: {} could not be read back to archive \
-                                             it: {e}",
+                                             it: {why}",
                                             item.dest
                                         )));
                                         continue;
@@ -2013,7 +2071,7 @@ impl<'a> ChatExporter<'a> {
                                 uncommitted += size.as_ref().map_or(0, |s| *s);
                             }
                             // Not fatal: the folder still has it, and the
-                            // `media` row below still records that the message
+                            // `media` row still records that the message
                             // had an attachment. An export must not fail on one
                             // enormous video.
                             Err(tgx_archive::Error::TooLarge { size, .. }) => {
@@ -2031,23 +2089,16 @@ impl<'a> ChatExporter<'a> {
                             Err(e) => return Err(e.into()),
                         }
                         if let Some(thumb) = &item.thumb_dest {
-                            if let Ok(b) = tokio::fs::read(dir.join(thumb)).await {
-                                store.put_thumb(item.file_id, item.kind, &b).await?;
+                            match tokio::fs::read(dir.join(thumb)).await {
+                                Ok(b) if !b.is_empty() => {
+                                    store.put_thumb(item.file_id, item.kind, &b).await?;
+                                }
+                                _ => {}
                             }
                         }
                     }
-                    store
-                        .link_media(
-                            chat.id,
-                            item.message_id,
-                            item.role,
-                            item.file_id,
-                            item.kind,
-                            &item.dest,
-                        )
-                        .await?;
                     // **Committed as it goes, not once at the end.** The whole
-                    // ingest used to ride the transaction the read left open,
+                    // ingest used to ride one transaction,
                     // so a 3.1 GB chat reached `close_all` with all of it
                     // uncommitted: the commit and the checkpoint behind it
                     // copied 3.2 GB through the log at 16 MB/s on an exFAT
@@ -2059,11 +2110,20 @@ impl<'a> ChatExporter<'a> {
                         uncommitted = 0;
                     }
                 }
+                // Not left open over the next topic's downloads.
+                store.commit_batch().await?;
                 progress(Progress::Stage(Stage::Storing {
                     done: storable.len(),
                     total: storable.len(),
                 }));
             }
+        }
+
+        // **Stopped during the last batch is stopped.** The check above runs
+        // between batches, so a run stopped in its last one ended here as a
+        // finished read, and the files it skipped were never asked for again.
+        if db && cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
         }
 
         // **The scratch tree goes here on the way through**, the bytes it held
@@ -2116,6 +2176,8 @@ impl<'a> ChatExporter<'a> {
 mod finish;
 mod payload;
 mod peers;
+
+pub(crate) use finish::{topic_origin, topic_state};
 
 /// How often a read pass reports the messages it has written.
 ///
@@ -2598,15 +2660,34 @@ mod tests {
 
     #[test]
     fn only_a_database_run_reads_a_window() {
-        // Database mode with an archive to window against: the whole point.
-        assert!(reads_a_window(true, false, 6643));
+        // Database mode with a whole chat archived: the whole point.
+        assert!(reads_a_window(true, false, true));
         // Classic re-reads the chat from the beginning every time — it is
         // producing a complete standalone folder.
-        assert!(!reads_a_window(false, false, 6643));
-        // The first sync has nothing to window against, so it reads everything.
-        assert!(!reads_a_window(true, false, 0));
+        assert!(!reads_a_window(false, false, true));
+        // Nothing archived yet, or a first sync that was interrupted: the
+        // files of what it did read were never fetched.
+        assert!(!reads_a_window(true, false, false));
         // "Re-read the whole history" overrides the window.
-        assert!(!reads_a_window(true, true, 6643));
+        assert!(!reads_a_window(true, true, true));
+    }
+
+    #[test]
+    fn a_read_resumes_on_what_can_pass_and_ends_on_what_cannot() {
+        let wait = std::time::Duration::from_secs(7);
+        assert_eq!(resume_after(&EnrichError::Transient(wait)), Some(wait));
+        for passing in [
+            EnrichError::Unavailable("RPC_CALL_FAIL".into()),
+            EnrichError::Offline("read 0 bytes".into()),
+        ] {
+            assert_eq!(resume_after(&passing), Some(UNAVAILABLE_PAUSE));
+        }
+        for final_ in [
+            EnrichError::Refused("CHANNEL_PRIVATE".into()),
+            EnrichError::Failed("bad response".into()),
+        ] {
+            assert_eq!(resume_after(&final_), None);
+        }
     }
 
     #[test]
@@ -2625,6 +2706,62 @@ mod tests {
         assert!(!worth_fetching(77, true, false));
         // A stripped thumbnail has no Telegram file id and is never archived.
         assert!(!worth_fetching(0, false, false));
+    }
+
+    #[tokio::test]
+    async fn every_message_carrying_a_file_is_linked_and_one_job_fetches_it() {
+        let path = std::env::temp_dir().join(format!("tgx-links-{}.sqlite", std::process::id()));
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{s}", path.display()));
+        }
+        let store = tgx_archive::Store::open(&path).await.unwrap();
+        let job = |message_id: i64, file_id: i64| PendingDownload {
+            job: plan::DownloadJob {
+                dest: "photos/photo_1.jpg".into(),
+                thumb_dest: None,
+                preview_dest: None,
+                size: 2,
+                inline_bytes: None,
+                message_id,
+                file_id,
+                kind: "photos",
+                mime_type: "image/jpeg".into(),
+                role: "photo",
+                already_saved: false,
+            },
+            media: None,
+        };
+        let mut queued = HashSet::new();
+        let mut jobs = Vec::new();
+        // Sent, then sent again in the same run; and a blur with no file id.
+        for (message, file) in [(1, 77), (2, 77), (3, 0)] {
+            let fresh = vec![job(message, file)];
+            jobs.extend(
+                link_and_filter(&store, 7, fresh, &mut queued)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(jobs.len(), 1, "one download");
+        assert_eq!(
+            store.media_of(7, 2).await.unwrap()[0].size,
+            None,
+            "nothing has arrived yet, and the link says so"
+        );
+        store
+            .put_blob(77, "photos", "image/jpeg", None, b"px", 1)
+            .await
+            .unwrap();
+        // Sent once more in a later sync, its bytes long stored.
+        let mut queued = HashSet::new();
+        let later = link_and_filter(&store, 7, vec![job(9, 77)], &mut queued).await;
+        assert!(later.unwrap().is_empty());
+        for message in [1, 2, 9] {
+            let files = store.media_of(7, message).await.unwrap();
+            assert_eq!(files.len(), 1, "message {message}");
+            assert_eq!((files[0].file_id, files[0].size), (77, Some(2)));
+        }
+        assert!(store.media_of(7, 3).await.unwrap().is_empty());
     }
 
     /// How many `Progress::Messages` a chat of `total` messages would send.

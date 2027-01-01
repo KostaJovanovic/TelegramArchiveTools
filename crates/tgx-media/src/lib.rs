@@ -9,8 +9,6 @@ pub mod names;
 pub mod stripped;
 pub mod topics;
 
-pub use names::{
-    layout, media_type, sanitize_extension, sanitize_filename, synth_prefix, NameBook,
-};
+pub use names::{layout, sanitize_extension, sanitize_filename, synth_prefix, NameBook};
 pub use stripped::expand as expand_stripped;
 pub use topics::{topic_dirname, topic_id_for, ReplyHeader, GENERAL_TITLE, GENERAL_TOPIC_ID};

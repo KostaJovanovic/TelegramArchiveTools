@@ -133,13 +133,14 @@ impl<'a> ChatExporter<'a> {
             .iter()
             .filter_map(|t| {
                 let messages = *written.get(&t.id)?;
+                let head = topic_head(t);
                 Some(tgx_html::index::IndexEntry {
                     href: format!("{}/messages.html", t.dirname()),
                     title: t.title.clone(),
                     initials: tgx_format::peer::initials_from_title(&t.title).unwrap_or_default(),
                     colour: tgx_html::userpic::userpic_class(&t.id.to_string(), None),
-                    detail: topic_state(t),
-                    subname: topic_origin(t, names),
+                    detail: topic_state(&head),
+                    subname: topic_origin(&head, names.get(&t.created_by)),
                     messages,
                 })
             })
@@ -169,45 +170,51 @@ impl<'a> ChatExporter<'a> {
 /// where both are true — and "closed" is the marker a reader needs, because it
 /// is the one that explains why a topic stops. `IndexEntry::detail` has always
 /// documented the joined form; nothing produced it.
-fn topic_state(t: &Topic) -> Option<String> {
-    let mut marks = Vec::new();
-    if t.pinned {
-        marks.push("pinned");
-    }
-    if t.closed {
-        marks.push("closed");
-    }
-    if t.hidden {
-        marks.push("hidden");
-    }
+///
+/// Read off the head [`topic_head`] writes, which is also what a database
+/// keeps, so the index of an unpacked one says the same.
+pub(crate) fn topic_state(head: &Map<String, Value>) -> Option<String> {
+    let marks: Vec<&str> = [
+        ("topic_pinned", "pinned"),
+        ("topic_closed", "closed"),
+        ("topic_hidden", "hidden"),
+    ]
+    .into_iter()
+    .filter(|(key, _)| head.get(*key).and_then(Value::as_bool) == Some(true))
+    .map(|(_, mark)| mark)
+    .collect();
     (!marks.is_empty()).then(|| marks.join(", "))
 }
 
 /// `opened by Ivana ETF, 14.12.2025` — or just the date, if we cannot name them.
 ///
-/// `Topic::created_by` arrives free with the title and was read off the wire and
-/// then rendered by nothing. It is a typed peer key, so it needs the name book;
-/// an unknown peer degrades to the date alone rather than to `opened by ,`.
+/// `who` is the creator's name, empty when nobody has named them: that leaves
+/// the date alone rather than `opened by ,`.
 ///
-/// **A zero date is no date, not the epoch.** General is synthesised rather than
-/// listed — Telegram never sends it — so it carries `created_date: 0`, and
-/// handing that to `date_pair` gave every forum export an index whose first row
-/// read `opened 1970-01-01`.
-fn topic_origin(t: &Topic, names: &NameBook) -> Option<String> {
-    if t.created_date == 0 {
-        return None;
-    }
-    let date = tgx_format::date_pair(t.created_date).map(|(d, _)| d[..10].to_string())?;
-    match names.get(&t.created_by) {
-        "" => Some(format!("opened {date}")),
-        who => Some(format!("opened by {who}, {date}")),
-    }
+/// **A date from before Telegram is no date.** General carries none, and the
+/// builds before [`topic_head`] knew that stored the epoch for it, so a forum's
+/// index opened with `opened 1970-01-01`.
+pub(crate) fn topic_origin(head: &Map<String, Value>, who: &str) -> Option<String> {
+    let created = head.get("topic_created").and_then(Value::as_str)?;
+    let date = created.get(..10).filter(|d| *d > "2000")?;
+    Some(match who {
+        "" => format!("opened {date}"),
+        who => format!("opened by {who}, {date}"),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::convert::UserFacts;
+
+    fn state(t: &Topic) -> Option<String> {
+        topic_state(&topic_head(t))
+    }
+
+    fn origin(t: &Topic, names: &NameBook) -> Option<String> {
+        topic_origin(&topic_head(t), names.get(&t.created_by))
+    }
 
     fn topic(pinned: bool, closed: bool) -> Topic {
         Topic {
@@ -224,13 +231,10 @@ mod tests {
         // The old `match` led with `(true, _)`, so `closed` was unreachable for
         // any pinned topic — and `closed` is the marker that explains why a
         // topic stops. Two topics in the reference are both.
-        assert_eq!(
-            topic_state(&topic(true, true)).as_deref(),
-            Some("pinned, closed")
-        );
-        assert_eq!(topic_state(&topic(true, false)).as_deref(), Some("pinned"));
-        assert_eq!(topic_state(&topic(false, true)).as_deref(), Some("closed"));
-        assert_eq!(topic_state(&topic(false, false)), None);
+        assert_eq!(state(&topic(true, true)).as_deref(), Some("pinned, closed"));
+        assert_eq!(state(&topic(true, false)).as_deref(), Some("pinned"));
+        assert_eq!(state(&topic(false, true)).as_deref(), Some("closed"));
+        assert_eq!(state(&topic(false, false)), None);
     }
 
     #[test]
@@ -242,7 +246,7 @@ mod tests {
             last: "ETF",
             ..UserFacts::default()
         });
-        let line = topic_origin(&topic(false, false), &names).expect("a date");
+        let line = origin(&topic(false, false), &names).expect("a date");
         assert!(line.starts_with("opened by Ivana ETF, "), "{line}");
     }
 
@@ -250,7 +254,7 @@ mod tests {
     fn an_unnamed_creator_leaves_the_date_alone() {
         // `created_by` is a peer key, so an unknown one must degrade to the
         // date rather than to `opened by , 06.12.2025`.
-        let line = topic_origin(&topic(false, false), &NameBook::default()).expect("a date");
+        let line = origin(&topic(false, false), &NameBook::default()).expect("a date");
         assert!(line.starts_with("opened "), "{line}");
         assert!(!line.contains("by"), "{line}");
     }
@@ -258,6 +262,10 @@ mod tests {
     #[test]
     fn a_topic_with_no_creation_date_renders_nothing() {
         // `Topic::general()` is synthesised, not listed, so it has no date.
-        assert_eq!(topic_origin(&Topic::general(), &NameBook::default()), None);
+        assert_eq!(origin(&Topic::general(), &NameBook::default()), None);
+        // And a database an earlier build wrote may hold the epoch for it.
+        let mut head = Map::new();
+        head.insert("topic_created".into(), json!("1970-01-01T01:00:00"));
+        assert_eq!(topic_origin(&head, ""), None);
     }
 }

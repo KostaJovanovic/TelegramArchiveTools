@@ -231,6 +231,18 @@ pub fn row_fields(m: &Map<String, Value>) -> Option<Row> {
         });
     }
 
+    // --- dice --------------------------------------------------------------
+    if !s(m, "dice_emoji").is_empty() {
+        let (css, title) = row_style("dice");
+        return Some(Row {
+            css: css.into(),
+            title: title.unwrap_or_default().into(),
+            description: String::new(),
+            status: format!("{} {}", s(m, "dice_emoji"), i(m, "dice_value")),
+            href: None,
+        });
+    }
+
     // --- game --------------------------------------------------------------
     if !s(m, "game_title").is_empty() {
         return Some(Row {
@@ -418,6 +430,12 @@ mod tests {
         let row = row_fields(&m).unwrap();
         assert_eq!(row.title, "File");
         assert_eq!(row.css, "media_file");
+    }
+
+    #[test]
+    fn a_die_shows_what_it_rolled() {
+        let row = row_fields(&obj(json!({ "dice_emoji": "🎲", "dice_value": 5 }))).unwrap();
+        assert_eq!((row.title.as_str(), row.status.as_str()), ("Dice", "🎲 5"));
     }
 
     #[test]

@@ -78,6 +78,12 @@ pub enum EnrichError {
     #[error("Telegram server error: {0}")]
     Unavailable(String),
 
+    /// The connection dropped, or could not be made. **Nothing was answered**,
+    /// so the same request is good again once the network is back: a caller
+    /// waits and resumes, within a bound of its own.
+    #[error("connection lost: {0}")]
+    Offline(String),
+
     /// Telegram said no, and will keep saying no — an admin-only method for a
     /// non-admin, a channel we cannot read. Giving up quietly is correct.
     #[error("refused: {0}")]
@@ -123,6 +129,11 @@ impl EnrichError {
     /// [`is_transient`]: EnrichError::is_transient
     pub fn is_unavailable(&self) -> bool {
         matches!(self, EnrichError::Unavailable(_))
+    }
+
+    /// Is the connection down? See [`EnrichError::Offline`].
+    pub fn is_offline(&self) -> bool {
+        matches!(self, EnrichError::Offline(_))
     }
 }
 
@@ -222,7 +233,16 @@ pub fn classify(err: &grammers_client::InvocationError) -> EnrichError {
             // Everything else from the RPC layer is Telegram declining.
             EnrichError::Refused(rpc.name.clone())
         }
-        // Session, Io and anything grammers adds later. Deliberately a
+        // `Other` is the one kind that is not the network: grammers answers
+        // "media not downloadable" with it before any request is made.
+        InvocationError::Io(e) if e.kind() != std::io::ErrorKind::Other => {
+            EnrichError::Offline(e.to_string())
+        }
+        // `Dropped` is a request handed to a connection that was just dying.
+        InvocationError::Transport(_) | InvocationError::Dropped => {
+            EnrichError::Offline(err.to_string())
+        }
+        // Session and anything grammers adds later. Deliberately a
         // catch-all: a new variant must not break this build, and must not be
         // silently classified as a rate limit either.
         other => EnrichError::Failed(other.to_string()),
@@ -375,6 +395,24 @@ mod tests {
                 "{message}: Telegram named no wait, so none may be invented here"
             );
         }
+    }
+
+    #[test]
+    fn a_dropped_connection_is_told_apart_from_a_file_nothing_can_fetch() {
+        use grammers_client::InvocationError as E;
+        use std::io::{Error, ErrorKind};
+        for lost in [
+            E::Io(Error::new(ErrorKind::ConnectionReset, "read 0 bytes")),
+            E::Io(Error::from(ErrorKind::TimedOut)),
+            E::Dropped,
+        ] {
+            let got = classify(&lost);
+            assert!(got.is_offline(), "{got}");
+            assert!(!got.is_transient() && !got.is_unavailable(), "{got}");
+        }
+        // grammers' own refusal, made without asking Telegram anything.
+        let got = classify(&E::Io(Error::other("media not downloadable")));
+        assert!(!got.is_offline(), "{got}");
     }
 
     #[test]
