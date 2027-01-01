@@ -387,13 +387,8 @@ impl Shell {
             ..Default::default()
         };
         let next_sync = schedule_from(&settings, std::time::Instant::now());
-        // The last summary's length and language: the next starts there.
         let mut summaries = summaries::SummariesState::default();
-        summaries.length =
-            tga_run::tga_sum::Length::parse(&settings.summary_length).unwrap_or_default();
-        summaries.lang = tga_run::tga_sum::Lang::parse(&settings.summary_lang).unwrap_or_default();
-        summaries.catchup.days = tga_run::catchup::Days::parse(&settings.catchup_days);
-        summaries.from_last = settings.summary_from_last;
+        summary_choices(&mut summaries, &settings);
         Self {
             summaries,
             next_sync,
@@ -808,6 +803,16 @@ impl Shell {
         }
         (total, any_uncounted)
     }
+}
+
+/// Put the stored summary choices on the Summaries and Catch up forms: the last
+/// summary's length and language, and the days. At launch, and after a reset.
+fn summary_choices(summaries: &mut summaries::SummariesState, settings: &Settings) {
+    summaries.length =
+        tga_run::tga_sum::Length::parse(&settings.summary_length).unwrap_or_default();
+    summaries.lang = tga_run::tga_sum::Lang::parse(&settings.summary_lang).unwrap_or_default();
+    summaries.catchup.days = tga_run::catchup::Days::parse(&settings.catchup_days);
+    summaries.from_last = settings.summary_from_last;
 }
 
 /// When the scheduled sync is next due, counted from `now`; `None` when the

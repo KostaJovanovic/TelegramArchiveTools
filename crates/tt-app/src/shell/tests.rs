@@ -1408,6 +1408,8 @@ fn reset_takes_two_presses_and_keeps_the_sign_in_the_folder_and_the_selections()
     }];
     s.settings.page_size = 77;
     s.settings.theme = "light".into();
+    s.settings.summary_lang = "en".into();
+    s.summaries.lang = tga_run::tga_sum::Lang::English;
     s.form.sync(&s.settings);
 
     s.reset_settings();
@@ -1416,6 +1418,7 @@ fn reset_takes_two_presses_and_keeps_the_sign_in_the_folder_and_the_selections()
     assert_eq!(s.settings.page_size, 1000);
     assert_eq!(s.form.page_size, "1000", "the field shows what is stored");
     assert_eq!(s.settings.theme, "dark");
+    assert_eq!(s.summaries.lang.code(), s.settings.summary_lang);
     assert_eq!(
         (s.settings.api_id, s.settings.api_hash.as_str()),
         (7, "hash")

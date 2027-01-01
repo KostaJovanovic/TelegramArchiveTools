@@ -935,6 +935,7 @@ impl Shell {
         self.view.sort = list::SortMode::from_key(&self.settings.sort_mode);
         self.view.grouped = self.settings.group_by_type;
         self.view.folded.clear();
+        super::summary_choices(&mut self.summaries, &self.settings);
         self.palette = Palette::named(&self.settings.theme);
         self.theme_stale = true;
         self.zoom_stale = true;
