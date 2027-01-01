@@ -67,10 +67,6 @@ async fn command(args: Vec<String>) -> Result<()> {
         settings.api_hash = v;
     }
 
-    if writes_beside_the_window(&args) {
-        refuse_beside_the_window()?;
-    }
-
     match cmd {
         "login" => login(&settings).await,
         "logout" => {
@@ -411,8 +407,11 @@ async fn search(dir: &std::path::Path, needle: &str, limit: usize) -> Result<()>
                 excerpt(&h.excerpt, needle)
             );
         }
-        if c.hits.len() >= limit {
-            println!("  … stopped at {limit}; --limit raises it");
+        if c.more > 0 {
+            println!(
+                "  … the newest {limit}; {} older not listed. --limit raises it",
+                c.more
+            );
         }
     }
     for (path, why) in &found.unreadable {
@@ -1187,33 +1186,18 @@ fn stop_on_ctrl_c() -> Cancel {
     cancel
 }
 
-/// The window, if one is open on this data folder, is a second writer: in
-/// Database mode it may be merging into the very `.sqlite` a sync here would.
-/// See `instance`, and [`writes_beside_the_window`] for the commands besides
-/// export and sync that ask.
-fn refuse_beside_the_window() -> Result<()> {
-    if crate::instance::window_open(&tgx_tg::config::data_dir()) {
-        return Err(anyhow!(
-            "the TelegramTools window is open on this data folder; close it first, \
-             so the two do not both write into the same files"
-        ));
-    }
-    Ok(())
-}
-
-/// The offline commands that write into what the window may have open:
-/// `import` merges recovered messages into the chats' databases, `split`
-/// merges into them and renames the file it read, `merge` does the same and
-/// moves folders, and `doctor --fix` moves and deletes. Their dry runs and reports write nothing and run anywhere.
+/// Whether a command writes into what a window on this data folder, or
+/// another command, may have open: the chats' databases, the exports, the
+/// session file. `main` holds the folder for the whole of one
+/// (`instance::hold`), and refuses it when somebody else has it.
 ///
-/// **Only export and sync were guarded**, which left the commands that write
-/// the same files without a network free to do it under a sync. Those two
-/// still ask at their own point, after the checks that make a better first
-/// error. `login`, `logout` and `chats` touch only the session file, and
-/// `chats --json` beside the window is a reasonable thing to want.
-fn writes_beside_the_window(args: &[String]) -> bool {
+/// Dry runs and reports write nothing and run anywhere. So do `chats`, which
+/// beside the window is a reasonable thing to want, and `unpack`, which only
+/// reads the database and writes a folder of its own.
+pub fn writes(args: &[String]) -> bool {
     let has = |flag: &str| args.iter().skip(1).any(|a| a == flag);
     match args.first().map(String::as_str) {
+        Some("export" | "sync" | "login" | "logout") => true,
         Some("import" | "split" | "merge") => !has("--dry-run"),
         Some("doctor") => has("--fix"),
         _ => false,
@@ -1230,7 +1214,6 @@ async fn export(settings: &Settings, want: &str) -> Result<()> {
              Pass --db, or turn a format on."
         ));
     }
-    refuse_beside_the_window()?;
     let session = connected(settings).await?;
     let list = dialogs::list_chats(&session.client)
         .await
@@ -1492,7 +1475,6 @@ async fn sync(settings: &Settings, only: &[String], json: bool) -> Result<()> {
         ));
     }
 
-    refuse_beside_the_window()?;
     let session = connected(settings).await?;
     let list = dialogs::list_chats(&session.client)
         .await
@@ -1696,9 +1678,13 @@ mod tests {
     }
 
     #[test]
-    fn the_commands_that_write_the_windows_files_ask_whether_it_is_open() {
-        for writes in [
-            &["import", r"C:\old export"][..],
+    fn the_commands_that_write_take_the_folder_and_the_rest_run_beside_it() {
+        for args in [
+            &["export", "--db", "Dev Team"][..],
+            &["sync"],
+            &["login"],
+            &["logout"],
+            &["import", r"C:\old export"],
             &["split", "big.sqlite"],
             &["split", "big.sqlite", "--into", r"C:\out"],
             &["merge"],
@@ -1706,12 +1692,9 @@ mod tests {
             &["doctor", "--fix"],
             &["doctor", r"C:\Exports", "--fix"],
         ] {
-            assert!(writes_beside_the_window(&argv(writes)), "{writes:?}");
+            assert!(writes(&argv(args)), "{args:?}");
         }
-        // Dry runs and reports write nothing; the session-only commands are
-        // left alone on purpose (`chats --json` beside the window is wanted).
-        // Export and sync ask at their own point, after their own checks.
-        for reads in [
+        for args in [
             &["import", r"C:\old export", "--dry-run"][..],
             &["split", "big.sqlite", "--dry-run"],
             &["merge", "--dry-run"],
@@ -1720,12 +1703,10 @@ mod tests {
             &["compare", r"C:\old export"],
             &["search", "word"],
             &["unpack", "a.sqlite", "out"],
-            &["login"],
-            &["logout"],
             &["chats", "--json"],
             &[],
         ] {
-            assert!(!writes_beside_the_window(&argv(reads)), "{reads:?}");
+            assert!(!writes(&argv(args)), "{args:?}");
         }
     }
 

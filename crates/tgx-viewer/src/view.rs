@@ -29,8 +29,8 @@ use crate::search::Found;
 use eframe::egui::{self, Align, Layout, Sense, Ui};
 use std::collections::{HashMap, HashSet};
 use tgx_ui::components::{
-    action, badge, block, button, eyebrow, field, figure, human_bytes, meta, row, rule, segmented,
-    text, thousands, tick_box, EmptyState, Tone, GUTTER,
+    action, badge, block, button, eyebrow, field, figure, human_bytes, inside, meta, row, rule,
+    segmented, text, thousands, tick_box, EmptyState, Tone, GUTTER,
 };
 use tgx_ui::tokens::{space, Palette};
 
@@ -150,6 +150,9 @@ pub struct Viewer {
     /// like one that "holds no messages", which invites exporting it again
     /// over a good file.
     pub load_error: Option<String>,
+    /// The chat was synced since its rows were read. Said under the list
+    /// rather than read again on its own, which would move what is being read.
+    pub synced_since: bool,
     pub rows: Vec<Row>,
     /// Message id to its index in `rows`.
     pub index: HashMap<i64, usize>,
@@ -180,8 +183,14 @@ pub struct Viewer {
     /// The question in flight: the text and the chat, `None` for every
     /// database. An answer to anything else is dropped.
     pub asked: Option<(String, Option<i64>)>,
+    /// Where the last search looked, which may not be `folder`:
+    /// TelegramTools' Analysis searches the folder it lists, and searching
+    /// again from here means the same one.
+    pub search_dir: Option<String>,
     /// This chat's hits, oldest first, and which one Prev / Next is on.
     pub hits: Vec<i64>,
+    /// Older hits a search left out — see [`crate::jobs::SEARCH_LIMIT`].
+    pub hits_more: usize,
     pub hit_set: HashSet<i64>,
     pub hit_at: Option<usize>,
     /// The last search of every database, and its hits as `(chat, hit)`
@@ -276,9 +285,10 @@ impl Viewer {
         self.topics.len() > 1 && self.topic.is_none()
     }
 
-    fn set_hits(&mut self, hits: Vec<i64>) {
+    fn set_hits(&mut self, hits: Vec<i64>, more: usize) {
         self.hit_set = hits.iter().copied().collect();
         self.hits = hits;
+        self.hits_more = more;
         self.hit_at = None;
     }
 
@@ -318,6 +328,24 @@ impl Viewer {
         self.open
             .as_ref()
             .is_some_and(|d| d.path == path && d.chat_id == chat_id)
+    }
+
+    /// A sync has finished with this database; if it is the one on screen,
+    /// the list says so.
+    pub fn synced(&mut self, path: &std::path::Path, chat_id: i64) {
+        // The sync and the list may spell one folder differently.
+        let same = |a: &std::path::Path| {
+            a == path
+                || a.canonicalize()
+                    .is_ok_and(|a| path.canonicalize().is_ok_and(|b| a == b))
+        };
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|d| d.chat_id == chat_id && same(&d.path))
+        {
+            self.synced_since = true;
+        }
     }
 
     /// Something to wait for before a photograph: a database or a picture
@@ -364,7 +392,15 @@ impl Viewer {
             .show_inside(ui, |ui| {
                 rule(ui, p);
                 ui.add_space(space::TIGHT);
-                row(ui, |ui| ui.label(figure(self.summary(), p)));
+                row(ui, |ui| {
+                    ui.label(figure(self.summary(), p));
+                    if self.synced_since && !self.showing_found {
+                        ui.label(text(
+                            "Synced since you opened it. Reload shows what is new.",
+                            p,
+                        ));
+                    }
+                });
                 ui.add_space(space::TIGHT);
             });
 
@@ -608,7 +644,8 @@ impl Viewer {
             }
             if !self.hits.is_empty() {
                 let at = self.hit_at.map(|i| i + 1).unwrap_or(0);
-                ui.label(figure(format!("{at} / {}", self.hits.len()), p));
+                let newest = if self.hits_more > 0 { " newest" } else { "" };
+                ui.label(figure(format!("{at} / {}{newest}", self.hits.len()), p));
             }
             ui.add_space(space::STEP);
             // Box and label are one control, as everywhere else in the window.
@@ -660,11 +697,21 @@ impl Viewer {
     fn summary(&self) -> String {
         if self.showing_found {
             return match &self.found {
-                Some(f) => format!(
-                    "{} hit(s) in {} chat(s) across every database",
-                    f.total(),
-                    f.chats.len()
-                ),
+                Some(f) => {
+                    let cut = f.chats.iter().filter(|c| c.more > 0).count();
+                    let mut line = format!(
+                        "{} hit(s) in {} chat(s) across every database",
+                        f.total(),
+                        f.chats.len()
+                    );
+                    if cut > 0 {
+                        line.push_str(&format!(
+                            " · {cut} chat(s) have more, and only their newest {} are listed",
+                            crate::jobs::SEARCH_LIMIT
+                        ));
+                    }
+                    line
+                }
                 None => String::new(),
             };
         }
@@ -969,7 +1016,8 @@ impl Viewer {
                         ui.painter()
                             .rect_filled(rect, egui::CornerRadius::ZERO, p.surface);
                     }
-                    inside(ui, rect, |ui| {
+                    inside(ui, rect, GUTTER, |ui| {
+                        ui.spacing_mut().item_spacing.x = space::STEP;
                         ui.label(figure(hit.date.replacen('T', " ", 1), p));
                         fixed(ui, FROM_W + 40.0, |ui| {
                             ui.add(egui::Label::new(text(&chat.title, p)).truncate());
@@ -1177,7 +1225,9 @@ impl Viewer {
         if !self.is_open(&path, chat_id) {
             // Another chat's hits, topics and pictures mean nothing in this
             // one — a picture is keyed by message id, and ids repeat.
-            self.set_hits(Vec::new());
+            self.set_hits(Vec::new(), 0);
+            // Nor does an answer still on its way: its ids are the old chat's.
+            self.asked = None;
             self.topic = None;
             self.topics.clear();
             self.topic_names.clear();
@@ -1190,6 +1240,7 @@ impl Viewer {
         self.open = Some(db);
         self.loading = true;
         self.load_error = None;
+        self.synced_since = false;
         self.rows.clear();
         self.index.clear();
         self.shown.clear();
@@ -1266,7 +1317,8 @@ impl Viewer {
 
     /// Search this chat, or every database in the folder.
     pub fn search(&mut self, host: &mut dyn Host) {
-        self.search_in(self.folder.clone(), host);
+        let dir = self.search_dir.clone();
+        self.search_in(dir.unwrap_or_else(|| self.folder.clone()), host);
     }
 
     /// Search this chat, or every database in `dir` — which may not be
@@ -1284,6 +1336,7 @@ impl Viewer {
                 None => return,
             }
         };
+        self.search_dir = Some(dir.clone());
         self.asked = Some((needle.clone(), scope.as_ref().map(|s| s.1)));
         host.status("Searching…".into());
         host.run(Job::Search { dir, scope, needle });
@@ -1324,14 +1377,15 @@ impl Viewer {
         };
         let id = h.id;
         let ids: Vec<i64> = c.hits.iter().map(|h| h.id).collect();
+        let more = c.more;
         self.showing_found = false;
         if self.is_open(&db.path, db.chat_id) && !self.loading {
-            self.set_hits(ids);
+            self.set_hits(ids, more);
             self.hit_at = Some(hit);
             self.select(id, true, host);
         } else {
             self.open_db(db, Some(id), host);
-            self.set_hits(ids);
+            self.set_hits(ids, more);
             self.hit_at = Some(hit);
         }
     }
@@ -1571,17 +1625,23 @@ impl Viewer {
                 self.showing_found = true;
             }
             Some(_) => {
-                let ids: Vec<i64> = found
+                let (ids, more): (Vec<i64>, usize) = found
                     .chats
                     .first()
-                    .map(|c| c.hits.iter().map(|h| h.id).collect())
+                    .map(|c| (c.hits.iter().map(|h| h.id).collect(), c.more))
                     .unwrap_or_default();
                 host.status(if ids.is_empty() {
                     "Nothing matches in this chat".into()
+                } else if more > 0 {
+                    format!(
+                        "{} hits in this chat; only the newest {} are listed",
+                        thousands((ids.len() + more) as i64),
+                        ids.len()
+                    )
                 } else {
                     format!("{} hit(s) in this chat", ids.len())
                 });
-                self.set_hits(ids);
+                self.set_hits(ids, more);
                 self.showing_found = false;
                 self.step_hit(1, host);
             }
@@ -1616,25 +1676,6 @@ fn cell(ui: &mut Ui) -> (egui::Rect, egui::Response) {
     ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), Sense::click())
 }
 
-/// Lay a row out inside its rect, vertically centred, inside the gutters — the
-/// chat list's `inside`, for the same reason it exists.
-fn inside<R>(ui: &mut Ui, rect: egui::Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + GUTTER, rect.top()),
-        egui::pos2(rect.right() - GUTTER, rect.bottom()),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = space::STEP;
-            add(ui)
-        },
-    )
-    .inner
-}
-
 /// A column of fixed width, so the text after it starts at the same place on
 /// every row whatever the name in it.
 fn fixed(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
@@ -1647,4 +1688,37 @@ fn fixed(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
             add(ui)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Asks(Vec<Job>);
+    impl Host for Asks {
+        fn run(&mut self, job: Job) {
+            self.0.push(job);
+        }
+        fn status(&mut self, _line: String) {}
+        fn warn(&mut self, _line: String) {}
+    }
+
+    #[test]
+    fn searching_again_looks_where_the_first_search_did() {
+        let mut v = Viewer {
+            folder: "destination".into(),
+            everywhere: true,
+            query: "rok".into(),
+            ..Default::default()
+        };
+        let mut host = Asks::default();
+        v.search_in("elsewhere".into(), &mut host);
+        v.search(&mut host);
+        assert!(host
+            .0
+            .iter()
+            .all(|j| matches!(j, Job::Search { dir, .. } if dir == "elsewhere")));
+        assert_eq!(host.0.len(), 2);
+    }
 }

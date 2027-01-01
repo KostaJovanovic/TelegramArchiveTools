@@ -7,40 +7,37 @@
 //! while it is still being written — and, in Database mode, the one
 //! `.sqlite` per chat that two syncs would both be merging into.
 //!
-//! So a second launch raises the first window and leaves. Keyed on the data
+//! So a second launch raises the first window and leaves, and a command that
+//! writes ([`hold`]) takes the same claim for as long as it runs: a nightly
+//! sync and the window, or two syncs, never run together. Keyed on the data
 //! folder, not on the program: two copies in two folders have two of
 //! everything and are free to run side by side.
 
-/// Claim the window for this data folder. `false` means another window
-/// already has it, and has been brought to the front.
+/// Claim this data folder for a window. `false` means somebody already has
+/// it: their window has been brought to the front, or, when it is a command
+/// with no window, that has been said.
 ///
 /// Called before the log opens, so the second launch rotates nothing.
 pub fn claim(data_dir: &std::path::Path) -> bool {
+    let claimed = hold(data_dir);
+    #[cfg(windows)]
+    if !claimed {
+        imp::raise_or_say();
+    }
+    claimed
+}
+
+/// Claim this data folder until the process ends. `false` means a window or
+/// another command already has it. For a command that writes.
+pub fn hold(data_dir: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
-        imp::claim(&name(data_dir))
+        imp::hold(&name(data_dir))
     }
     #[cfg(not(windows))]
     {
         let _ = data_dir;
         true
-    }
-}
-
-/// Is a window already open on this data folder? Asks without claiming, so a
-/// command run beside nothing does not stop a window opening afterwards.
-///
-/// For the command line's syncs: they would be a second writer into the
-/// databases the window may be merging into.
-pub fn window_open(data_dir: &std::path::Path) -> bool {
-    #[cfg(windows)]
-    {
-        imp::exists(&name(data_dir))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = data_dir;
-        false
     }
 }
 
@@ -61,21 +58,18 @@ fn name(data_dir: &std::path::Path) -> String {
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND};
-    use windows_sys::Win32::System::Threading::{
-        CreateMutexW, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow,
-        SW_RESTORE,
+        FindWindowExW, GetWindowThreadProcessId, IsIconic, MessageBoxW, SetForegroundWindow,
+        ShowWindow, MB_ICONINFORMATION, SW_RESTORE,
     };
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn claim(name: &str) -> bool {
+    pub fn hold(name: &str) -> bool {
         let name = wide(name);
         // SAFETY: a null security descriptor and a NUL-terminated name. The
         // handle is deliberately never closed: the mutex is the claim, and it
@@ -88,40 +82,47 @@ mod imp {
             // guard.
             return true;
         }
-        if taken {
-            raise();
-        }
         !taken
     }
 
-    /// Whether the mutex `claim` makes exists. `OpenMutexW` never creates
-    /// one, so asking leaves nothing behind.
-    pub fn exists(name: &str) -> bool {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-        let name = wide(name);
-        // SAFETY: a NUL-terminated name; the handle is closed straight away.
-        unsafe {
-            let handle = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
-            if handle.is_null() {
-                return false;
+    /// Bring the window that has the folder to the front. With no window to
+    /// bring, a command has it, and a launch that did nothing at all would
+    /// read as the app being broken.
+    pub fn raise_or_say() {
+        // A window that is only just starting is not there to raise yet.
+        for _ in 0..10 {
+            if raise() {
+                return;
             }
-            CloseHandle(handle);
+            std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        true
+        let title = wide(crate::TITLE);
+        let text = wide(
+            "A TelegramTools command, such as a sync, is running on this data folder.\n\n\
+             Open the window again when it has finished.",
+        );
+        // SAFETY: no owner window, and two NUL-terminated strings.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_ICONINFORMATION,
+            );
+        }
     }
 
-    /// Bring the window that is already open to the front; finding nothing
-    /// is fine.
+    /// Bring the window that is already open to the front, and say whether
+    /// there was one.
     ///
     /// **By title and by whose window it is.** The title alone is the app's
     /// name, and so is this repository's folder: with it open in Explorer, a
     /// second launch raised Explorer and left the app behind it. So every
     /// top-level window with the title is asked which program owns it, and
     /// the one this program owns wins — see [`super::rank`].
-    fn raise() {
+    fn raise() -> bool {
         let Ok(ours) = std::env::current_exe() else {
-            return;
+            return false;
         };
         let title = wide(crate::TITLE);
         let mut best: Option<(u8, HWND)> = None;
@@ -142,7 +143,8 @@ mod imp {
                 }
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(after, &mut pid);
-                let rank = image(pid).map_or(0, |theirs| super::rank(&ours, &theirs));
+                let rank =
+                    crate::holder::image(pid).map_or(0, |theirs| super::rank(&ours, &theirs));
                 if rank > best.map_or(0, |(r, _)| r) {
                     best = Some((rank, after));
                 }
@@ -154,25 +156,7 @@ mod imp {
                 SetForegroundWindow(hwnd);
             }
         }
-    }
-
-    /// The executable a process was started from.
-    fn image(pid: u32) -> Option<std::path::PathBuf> {
-        // SAFETY: a plain open with the least access that can name the image;
-        // the handle is closed below.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle.is_null() {
-            return None;
-        }
-        let mut name = [0u16; 1024];
-        let mut len = name.len() as u32;
-        // SAFETY: the buffer's length is what is passed.
-        let ok = unsafe {
-            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, name.as_mut_ptr(), &mut len)
-        };
-        // SAFETY: opened above, closed once.
-        unsafe { CloseHandle(handle) };
-        (ok != 0).then(|| std::path::PathBuf::from(String::from_utf16_lossy(&name[..len as usize])))
+        best.is_some()
     }
 }
 
@@ -220,13 +204,11 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn asking_whether_a_window_is_open_does_not_claim_one() {
+    fn a_folder_is_held_by_one_at_a_time() {
         // A folder no real window uses, so the test cannot collide with one.
-        let dir = Path::new(r"Z:\tt-app-test\window-open-probe");
-        assert!(!window_open(dir));
-        assert!(!window_open(dir), "the first ask must not have created it");
-        assert!(claim(dir));
-        assert!(window_open(dir));
+        let dir = Path::new(r"Z:\tt-app-test\hold-probe");
+        assert!(hold(dir));
+        assert!(!hold(dir), "the second is refused while the first runs");
     }
 
     #[test]

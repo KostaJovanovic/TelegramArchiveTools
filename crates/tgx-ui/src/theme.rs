@@ -78,7 +78,10 @@ pub fn install(ctx: &Context, palette: &Palette) {
     v.window_fill = palette.bg;
     v.faint_bg_color = palette.surface;
     v.extreme_bg_color = palette.surface;
-    v.override_text_color = Some(palette.fg);
+    // Not `override_text_color`: that one colours an empty field's hint too, so
+    // `YYYY-MM-DD` looked typed. Text that names no colour takes
+    // `noninteractive`'s, below, and a hint takes this.
+    v.weak_text_color = Some(palette.muted);
     v.hyperlink_color = palette.accent;
     v.selection.bg_fill = palette.accent.gamma_multiply(0.35);
     v.selection.stroke = Stroke::new(1.0_f32, palette.fg);
@@ -100,7 +103,6 @@ pub fn install(ctx: &Context, palette: &Palette) {
         // layout ruled by hairlines that reads as the rule moving.
         w.expansion = 0.0;
     }
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, palette.muted);
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette.hairline);
     v.widgets.active.bg_stroke = Stroke::new(1.0_f32, palette.accent);
     v.widgets.active.bg_fill = palette.surface;
@@ -270,7 +272,9 @@ mod tests {
             let v = styled(&palette).visuals;
             assert_eq!(v.panel_fill, palette.bg);
             assert_eq!(v.window_fill, palette.bg);
-            assert_eq!(v.override_text_color, Some(palette.fg));
+            assert_eq!(v.text_color(), palette.fg);
+            assert_eq!(v.weak_text_color(), palette.muted, "an empty field's hint");
+            assert_eq!(v.override_text_color, None, "which an override would hide");
             assert_eq!(v.hyperlink_color, palette.accent);
         }
     }
@@ -326,7 +330,7 @@ mod tests {
                     palette.bg,
                     "{switch:?} replaced the design"
                 );
-                assert_eq!(ctx.style().visuals.override_text_color, Some(palette.fg));
+                assert_eq!(ctx.style().visuals.text_color(), palette.fg);
             }
         }
     }

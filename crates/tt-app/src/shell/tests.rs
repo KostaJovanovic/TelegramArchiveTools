@@ -770,6 +770,67 @@ fn the_scheduled_sync_fires_when_due_and_yields_to_a_run() {
     assert!(s.journal.to_text().contains("Scheduled sync"));
 }
 
+/// A queue with one chat left paused, as Stop leaves it.
+fn stopped_queue() -> Shell {
+    let mut s = shell_with(vec![chat(1, "a", None)]);
+    s.settings.export_db = true;
+    s.exporting = true;
+    s.queue.start([(1, "a".to_string())]);
+    s.apply(Event::Finished { stopped: true });
+    assert!(s.queue.is_paused() && !s.exporting);
+    s
+}
+
+#[test]
+fn a_sync_does_not_restart_a_queue_the_user_stopped() {
+    use std::time::{Duration, Instant};
+    let mut s = stopped_queue();
+    s.settings.sync_every_hours = 2;
+    s.form.sync(&s.settings);
+    let t0 = Instant::now();
+    let hours = Duration::from_secs(2 * 3600);
+    s.arm_schedule(t0);
+    assert_eq!(
+        s.tick_schedule(t0 + hours),
+        Some(hours),
+        "skipped, re-armed"
+    );
+    assert!(!s.scanning);
+    assert!(s.journal.to_text().contains("Scheduled sync skipped"));
+
+    // And Update databases, whose answer used to carry the paused chats on.
+    s.apply(Event::Archived(Ok(Box::new(tgx_tg::engine::Archived {
+        chats: vec![(1, "a".into())],
+        ..Default::default()
+    }))));
+    assert!(s.queue.is_paused() && !s.exporting);
+    assert!(s.status.contains("queue is stopped"), "{}", s.status);
+}
+
+#[test]
+fn a_sync_due_with_no_chat_list_says_so_and_stays_armed() {
+    use std::time::{Duration, Instant};
+    // No credentials here, so the sign-in check finds nothing to try.
+    let mut s = Shell::headless();
+    s.settings.export_db = true;
+    s.settings.sync_every_hours = 1;
+    let t0 = Instant::now();
+    let hour = Duration::from_secs(3600);
+    s.arm_schedule(t0);
+    assert_eq!(s.tick_schedule(t0 + hour), Some(hour));
+    assert!(s.journal.to_text().contains("not signed in"));
+}
+
+#[test]
+fn a_queue_is_not_resumed_beside_a_count() {
+    let mut s = stopped_queue();
+    s.counting = true;
+    s.cancel.cancel();
+    s.shortcut(keys::Shortcut::Export, &egui::Context::default());
+    assert!(s.queue.is_paused() && !s.exporting);
+    assert!(s.cancel.is_cancelled(), "the count's stop still stands");
+}
+
 #[test]
 fn a_database_for_a_chat_not_in_the_list_is_named_not_run() {
     // "Updated 11 databases" in a folder of 12 is a question with no answer on
@@ -1079,6 +1140,7 @@ fn search_hits_in_this_chat_select_the_first_and_step_through_the_rest() {
             title: "Dev".into(),
             path: d.path.clone(),
             hits: vec![hit(4), hit(9)],
+            more: 0,
         }],
         unreadable: vec![],
     };
@@ -1119,6 +1181,42 @@ fn an_answer_to_a_search_nobody_is_asking_any_more_is_dropped() {
 }
 
 #[test]
+fn a_sync_of_the_open_chat_is_said_until_it_is_read_again() {
+    let dev = db(1, "Dev");
+    let mut s = viewing(&dev, vec![message(1, false, 1)]);
+    s.apply(done(2, None, db(2, "Mum").path.to_str()));
+    assert!(!s.viewer.synced_since, "another chat's sync");
+    s.apply(done(1, None, dev.path.to_str()));
+    assert!(s.viewer.synced_since);
+    s.viewer_open(dev, None);
+    assert!(!s.viewer.synced_since);
+}
+
+#[test]
+fn a_search_still_running_when_the_chat_changes_is_forgotten() {
+    let mut s = viewing(&db(1, "Dev"), vec![message(1, false, 1)]);
+    s.viewer.query = "rok".into();
+    s.viewer_search();
+    assert!(s.viewer.asked.is_some());
+    s.viewer_open(db(2, "Mum"), None);
+    s.apply(Event::Viewer(tgx_viewer::Reply::Hits {
+        needle: "rok".into(),
+        scope: Some(1),
+        found: Ok(Box::new(tgx_viewer::search::Found {
+            chats: vec![tgx_viewer::search::ChatHits {
+                chat_id: 1,
+                title: "Dev".into(),
+                path: db(1, "Dev").path,
+                hits: vec![hit(1)],
+                more: 0,
+            }],
+            unreadable: vec![],
+        })),
+    }));
+    assert!(s.viewer.hits.is_empty(), "Dev's hits are not Mum's");
+}
+
+#[test]
 fn a_hit_in_another_database_opens_that_chat_at_that_message() {
     let (a, b) = (db(1, "A"), db(2, "B"));
     let mut s = viewing(&a, vec![message(1, false, 1)]);
@@ -1131,6 +1229,7 @@ fn a_hit_in_another_database_opens_that_chat_at_that_message() {
             title: "B".into(),
             path: b.path.clone(),
             hits: vec![hit(5), hit(8)],
+            more: 0,
         }],
         unreadable: vec![],
     };
@@ -1313,6 +1412,8 @@ fn reset_takes_two_presses_and_keeps_the_sign_in_the_folder_and_the_selections()
     }];
     s.settings.page_size = 77;
     s.settings.theme = "light".into();
+    s.settings.summary_lang = "en".into();
+    s.summaries.lang = tga_run::tga_sum::Lang::English;
     s.form.sync(&s.settings);
 
     s.reset_settings();
@@ -1321,6 +1422,7 @@ fn reset_takes_two_presses_and_keeps_the_sign_in_the_folder_and_the_selections()
     assert_eq!(s.settings.page_size, 1000);
     assert_eq!(s.form.page_size, "1000", "the field shows what is stored");
     assert_eq!(s.settings.theme, "dark");
+    assert_eq!(s.summaries.lang.code(), s.settings.summary_lang);
     assert_eq!(
         (s.settings.api_id, s.settings.api_hash.as_str()),
         (7, "hash")

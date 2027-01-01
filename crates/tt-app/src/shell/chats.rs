@@ -12,8 +12,8 @@ use crate::list::{Presence, SortMode};
 use chrono::{DateTime, Local};
 use eframe::egui::{Align, Layout, Sense, Ui};
 use tgx_ui::components::{
-    action, badge, button, caps, count_text, disclosure, field, figure, forum_dot, meta, row, rule,
-    selection_label, text, tick_box, tick_mark, Tone, GUTTER,
+    action, badge, button, caps, count_text, disclosure, field, figure, forum_dot, inside, meta,
+    row, rule, selection_label, text, tick_box, tick_mark, Tone, GUTTER,
 };
 use tgx_ui::tokens::space;
 
@@ -36,6 +36,11 @@ pub(super) const ROW_HEIGHT: f32 = 46.0;
 /// 260 rather than the 380 it was: the row gained the Show menu, and at the
 /// window's 900pt floor four controls at the old width ran off the edge.
 const FILTER_W: f32 = 260.0;
+
+/// The narrowest panel that holds the whole head on one line; below it Group
+/// by type and the buttons take a second. They used to be drawn over the
+/// filters instead.
+const ONE_LINE_W: f32 = 1180.0;
 
 impl Shell {
     /// **Head, foot, then the list — as panels, not as measured heights.**
@@ -121,6 +126,7 @@ impl Shell {
         let p = self.palette;
         let before = self.view.sort;
         let mut chosen = before;
+        let one_line = ui.available_width() >= ONE_LINE_W;
 
         row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = space::STEP;
@@ -170,69 +176,17 @@ impl Shell {
                 self.view.presence = presence;
                 self.rebuild_rows();
             }
-
-            // Box and label are one control, as in the settings panel. This was
-            // the chat row's bug the other way up: the box worked and the words
-            // beside it were a plain label, so clicking the thing you read did
-            // nothing.
-            let hit = tick_box(ui, self.view.grouped, true, &p).union(action(
-                ui,
-                text("Group by type", &p),
-                true,
-            ));
-            if hit.clicked() {
-                self.view.grouped = !self.view.grouped;
-                self.rebuild_rows();
-                self.commit_settings();
+            if one_line {
+                self.group_and_tools(ui);
             }
-
-            // **Reload and Count sit beside the list they act on.** Reload was
-            // step 02 on the top bar, on every view, which made a list action
-            // look like part of the export sequence; Count was in the foot
-            // among the selection verbs, though it selects nothing.
-            let busy = self.exporting || self.counting;
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // The label states the action; the price is the tooltip — one
-                // request per chat, minutes on a large account.
-                // Off while Update databases reads the folder, too: its answer
-                // starts an export. Stop counting is never off.
-                let countable =
-                    !self.chats.is_empty() && !self.exporting && (self.counting || !self.scanning);
-                let count = if self.counting {
-                    "Stop counting"
-                } else {
-                    "Count"
-                };
-                if button(ui, count, countable, false, &p)
-                    .on_hover_text(
-                        "Count the messages in every chat, so the list can sort by size. \
-                         One request per chat.",
-                    )
-                    .clicked()
-                {
-                    self.start_count();
-                }
-                // Nothing ticked opens the saved list, which needs no sign-in.
-                let people =
-                    !busy && !self.scanning && (self.signed_in || self.selected.is_empty());
-                if button(ui, "People", people, false, &p)
-                    .on_hover_text(
-                        "Everybody counted so far, each person once however many chats \
-                         they are in. The ticked chats' member lists are read and added \
-                         first. Saved in people.json in the export folder.",
-                    )
-                    .clicked()
-                {
-                    self.start_people(false);
-                }
-                if button(ui, "Reload", self.signed_in && !busy, false, &p)
-                    .on_hover_text("Reload chats from Telegram")
-                    .clicked()
-                {
-                    self.start_refresh();
-                }
-            });
         });
+        if !one_line {
+            ui.add_space(space::TIGHT);
+            row(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = space::STEP;
+                self.group_and_tools(ui);
+            });
+        }
 
         if chosen != before {
             self.view.sort = chosen;
@@ -247,6 +201,73 @@ impl Shell {
             }
             self.commit_settings();
         }
+    }
+
+    /// Group by type, and what acts on the whole list. The filter row's right
+    /// half, or a second line where the window is too narrow for both.
+    ///
+    /// **Reload and Count sit beside the list they act on.** Reload was
+    /// step 02 on the top bar, on every view, which made a list action
+    /// look like part of the export sequence; Count was in the foot
+    /// among the selection verbs, though it selects nothing.
+    fn group_and_tools(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        // Box and label are one control, as in the settings panel. This was
+        // the chat row's bug the other way up: the box worked and the words
+        // beside it were a plain label, so clicking the thing you read did
+        // nothing.
+        let hit = tick_box(ui, self.view.grouped, true, &p).union(action(
+            ui,
+            text("Group by type", &p),
+            true,
+        ));
+        if hit.clicked() {
+            self.view.grouped = !self.view.grouped;
+            self.rebuild_rows();
+            self.commit_settings();
+        }
+
+        let busy = self.exporting || self.counting;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // The label states the action; the price is the tooltip — one
+            // request per chat, minutes on a large account.
+            // Off while Update databases reads the folder, too: its answer
+            // starts an export. Stop counting is never off.
+            let countable =
+                !self.chats.is_empty() && !self.exporting && (self.counting || !self.scanning);
+            let count = if self.counting {
+                "Stop counting"
+            } else {
+                "Count"
+            };
+            if button(ui, count, countable, false, &p)
+                .on_hover_text(
+                    "Count the messages in every chat, so the list can sort by size. \
+                     One request per chat.",
+                )
+                .clicked()
+            {
+                self.start_count();
+            }
+            // Nothing ticked opens the saved list, which needs no sign-in.
+            let people = !busy && !self.scanning && (self.signed_in || self.selected.is_empty());
+            if button(ui, "People", people, false, &p)
+                .on_hover_text(
+                    "Everybody counted so far, each person once however many chats \
+                     they are in. The ticked chats' member lists are read and added \
+                     first. Saved in people.json in the export folder.",
+                )
+                .clicked()
+            {
+                self.start_people(false);
+            }
+            if button(ui, "Reload", self.signed_in && !busy, false, &p)
+                .on_hover_text("Reload chats from Telegram")
+                .clicked()
+            {
+                self.start_refresh();
+            }
+        });
     }
 
     /// The ticked chats' people, in place of the list.
@@ -405,6 +426,13 @@ impl Shell {
             // searches.
             if chat.is_forum {
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 6.0), Sense::hover());
+                // A bigger target than the mark: six points is hard to rest on.
+                ui.interact(
+                    dot.expand(8.0),
+                    egui::Id::new(("forum", chat.id)),
+                    Sense::hover(),
+                )
+                .on_hover_text("A forum: a group split into topics");
                 ui.painter()
                     .rect_filled(dot, egui::CornerRadius::ZERO, forum_dot(&p));
                 ui.add_space(8.0);
@@ -705,30 +733,4 @@ pub(super) fn on_disk_mark(database: bool, folder: bool) -> Option<&'static str>
 /// would put the list's scroll position and its contents out of step.
 fn cell(ui: &mut Ui, sense: Sense) -> (egui::Rect, egui::Response) {
     ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), sense)
-}
-
-/// Lay a row's contents out inside the rect it was given, **vertically centred**.
-///
-/// `left` is the row's own indent; the right gutter is the panel's. The first
-/// pass reached for `Ui::horizontal_centered` here, which allocates a strip one
-/// `interact_size.y` tall — 30 points against this row's 46 — and centres within
-/// *that*, leaving every row sitting eight points high in its own box. A layout
-/// given the row rect centres in the row.
-fn inside<R>(ui: &mut Ui, rect: egui::Rect, left: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + left, rect.top()),
-        egui::pos2(rect.right() - GUTTER, rect.bottom()),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
-            // A label is selectable text by default, and selectable text takes
-            // the click: the row's title would be the one place it missed.
-            ui.style_mut().interaction.selectable_labels = false;
-            add(ui)
-        },
-    )
-    .inner
 }

@@ -110,6 +110,26 @@ pub fn block<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     gutter(ui, add)
 }
 
+/// Lay a list row's contents out inside the rect it was given, **vertically
+/// centred**, from `left` to the panel's right gutter.
+///
+/// `Ui::horizontal_centered` allocates a strip one `interact_size.y` tall and
+/// centres within *that*, leaving every row sitting high in its own box. A
+/// layout given the row's rect centres in the row.
+pub fn inside<R>(ui: &mut Ui, rect: egui::Rect, left: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + left, rect.top()),
+        egui::pos2(rect.right() - GUTTER, rect.bottom()),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        add,
+    )
+    .inner
+}
+
 /// Content the reader may select and copy: every label added inside is
 /// selectable text. The theme turns selection off for the window's chrome
 /// (`theme::install`); this is where it comes back on.
@@ -1028,13 +1048,16 @@ pub fn human_bytes(bytes: u64) -> String {
 /// The selection footer's wording.
 ///
 /// **Says *at least* N when any selected chat is uncounted**, because a blank
-/// count and a zero count look identical in the row.
+/// count and a zero count look identical in the row — and no number at all
+/// when nothing is counted.
 pub fn selection_label(selected: usize, total: i64, any_uncounted: bool) -> String {
     if selected == 0 {
         return "Nothing selected".into();
     }
     let chats = if selected == 1 { "chat" } else { "chats" };
-    if any_uncounted {
+    if any_uncounted && total == 0 {
+        format!("{selected} {chats}")
+    } else if any_uncounted {
         format!("{selected} {chats}, at least {} messages", thousands(total))
     } else {
         format!("{selected} {chats}, {} messages", thousands(total))
@@ -1356,6 +1379,7 @@ mod tests {
     fn the_footer_says_at_least_when_anything_is_uncounted() {
         assert_eq!(selection_label(0, 0, false), "Nothing selected");
         assert_eq!(selection_label(1, 12, false), "1 chat, 12 messages");
+        assert_eq!(selection_label(2, 0, true), "2 chats", "nothing counted");
         assert_eq!(selection_label(2, 6_643, false), "2 chats, 6,643 messages");
         assert_eq!(
             selection_label(2, 6_643, true),

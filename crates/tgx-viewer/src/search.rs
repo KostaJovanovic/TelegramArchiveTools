@@ -22,7 +22,10 @@ pub struct ChatHits {
     pub title: String,
     /// The database they are in — what the viewer opens on a click.
     pub path: PathBuf,
+    /// Oldest first.
     pub hits: Vec<Hit>,
+    /// Older hits that were found and not kept.
+    pub more: usize,
 }
 
 /// What [`across`] found.
@@ -40,17 +43,23 @@ impl Found {
     }
 }
 
-/// Search one chat's database. `limit` caps the hits.
+/// Search one chat's database: the newest `limit` hits, oldest first, and
+/// how many older ones were left out.
 pub async fn chat(
     path: &Path,
     chat_id: i64,
     needle: &str,
     limit: usize,
-) -> Result<Vec<Hit>, tgx_archive::Error> {
+) -> Result<(Vec<Hit>, usize), tgx_archive::Error> {
     let (path, needle) = (path.to_path_buf(), needle.to_string());
     off_the_runtime(async move {
         let store = tgx_archive::Store::open_read(&path).await?;
-        store.search(chat_id, &needle, limit).await
+        // The store stops at its limit from the oldest end, so it is asked
+        // for everything; the scan reads every message either way.
+        let mut hits = store.search(chat_id, &needle, usize::MAX).await?;
+        let more = hits.len().saturating_sub(limit);
+        hits.drain(..more);
+        Ok((hits, more))
     })
     .await
 }
@@ -69,12 +78,13 @@ pub async fn across(dir: &Path, needle: &str, limit: usize) -> std::io::Result<F
             continue;
         };
         match chat(&path, chat_id, needle, limit).await {
-            Ok(hits) if hits.is_empty() => {}
-            Ok(hits) => found.chats.push(ChatHits {
+            Ok((hits, _)) if hits.is_empty() => {}
+            Ok((hits, more)) => found.chats.push(ChatHits {
                 chat_id,
                 title,
                 path,
                 hits,
+                more,
             }),
             Err(e) => found.unreadable.push((path, e.to_string())),
         }
@@ -152,6 +162,11 @@ mod tests {
         assert_eq!(by, vec![("Dev", vec![1]), ("Mum", vec![3])]);
         assert_eq!(found.total(), 2);
         assert!(found.chats[0].path.ends_with("Dev/Dev.sqlite"));
+
+        // A list cut short keeps the newest, and says how many it left out.
+        let found = across(&dir, "a", 1).await.unwrap();
+        let cut: Vec<(i64, usize)> = found.chats.iter().map(|c| (c.hits[0].id, c.more)).collect();
+        assert_eq!(cut, [(2, 1), (3, 2), (1, 0)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

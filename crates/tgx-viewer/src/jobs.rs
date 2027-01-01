@@ -16,8 +16,9 @@ use eframe::egui::ColorImage;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// How many hits a search keeps per chat. Enough to page through on screen;
-/// past it the answer is "search for something narrower".
+/// How many hits a search keeps per chat: the newest. Enough to page through
+/// on screen; past it the list says it was cut, and the answer is "search for
+/// something narrower".
 pub const SEARCH_LIMIT: usize = 500;
 
 /// The longest side a picture is kept at. Bubbles are at most a few hundred
@@ -144,10 +145,16 @@ pub enum Reply {
 pub async fn run(job: Job, send: impl Fn(Reply)) {
     match job {
         Job::Databases { dir } => {
-            let found = data::databases(std::path::Path::new(&dir))
-                .await
-                .map(|(dbs, _unreadable)| dbs)
-                .map_err(|e| format!("could not read {dir}: {e}"));
+            let found = match data::databases(std::path::Path::new(&dir)).await {
+                Ok((dbs, _unreadable)) => Ok(dbs),
+                // Before the first export there is no folder, which is not a
+                // failure to warn about.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    send(Reply::Status(unread(&dir, &e)));
+                    Ok(Vec::new())
+                }
+                Err(e) => Err(unread(&dir, &e)),
+            };
             send(Reply::Databases { dir, found });
         }
         Job::Load { path, chat_id } => {
@@ -207,7 +214,7 @@ async fn find(
     match scope {
         Some((path, chat_id, title)) => search::chat(path, *chat_id, needle, SEARCH_LIMIT)
             .await
-            .map(|hits| {
+            .map(|(hits, more)| {
                 let mut found = Found::default();
                 if !hits.is_empty() {
                     found.chats.push(search::ChatHits {
@@ -215,6 +222,7 @@ async fn find(
                         title: title.clone(),
                         path: path.clone(),
                         hits,
+                        more,
                     });
                 }
                 Box::new(found)
@@ -223,8 +231,16 @@ async fn find(
         None => search::across(std::path::Path::new(dir), needle, SEARCH_LIMIT)
             .await
             .map(Box::new)
-            .map_err(|e| format!("could not read {dir}: {e}")),
+            .map_err(|e| unread(dir, &e)),
     }
+}
+
+/// Why a folder's databases could not be listed.
+fn unread(dir: &str, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        return format!("There is no folder {dir} yet. The first export makes it.");
+    }
+    format!("could not read {dir}: {e}")
 }
 
 /// Decode the pictures of `ids`, one reply each, as they are ready.
@@ -356,6 +372,19 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    #[tokio::test]
+    async fn a_folder_not_made_yet_is_an_empty_list_said_in_words() {
+        let dir = std::env::temp_dir().join("tgx-viewer-no-such-folder");
+        let said = std::sync::Mutex::new(Vec::new());
+        let dir = dir.to_string_lossy().into_owned();
+        run(Job::Databases { dir }, |r| said.lock().unwrap().push(r)).await;
+        let said = said.into_inner().unwrap();
+        assert!(
+            matches!(&said[0], Reply::Status(s) if s.contains("first export") && !s.contains("os error"))
+        );
+        assert!(matches!(&said[1], Reply::Databases { found: Ok(f), .. } if f.is_empty()));
     }
 
     #[test]

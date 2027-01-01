@@ -25,9 +25,10 @@ use tga_run::job::{self, Counted, Request, Wake};
 use tga_run::open;
 use tga_run::people::Tally;
 use tga_run::refresh::{self, Source};
-use tga_run::state::{Mark, Pick, Show, Sort, State};
+use tga_run::state::{Mark, Outcome, Pick, Scan, Show, Sort, State};
 use tgx_ui::components::{
-    action, badge, button, field, figure, meta, row, rule, text, tick_mark, EmptyState, GUTTER,
+    action, badge, button, field, figure, inside, meta, row, rule, text, tick_mark, EmptyState,
+    GUTTER,
 };
 use tgx_ui::tokens::{space, Palette};
 
@@ -37,10 +38,11 @@ use tgx_ui::tokens::{space, Palette};
 use super::chats::ROW_HEIGHT;
 use super::people::Asked;
 
-/// How wide the filter box is. **Fixed**, for the chat list's reason: a field
-/// stretched across the window advertises room for a sentence, and what goes
-/// in it is a word.
-const FILTER_W: f32 = 260.0;
+/// How wide the filter and the search box are. **Fixed**, for the chat list's
+/// reason: a field stretched across the window advertises room for a sentence,
+/// and what goes in it is a word. Narrower than there: two of them and two
+/// menus share one line, at the smallest window too.
+const FILTER_W: f32 = 170.0;
 
 /// The count column: wide enough for `1,486,313`.
 const COUNT_W: f32 = 80.0;
@@ -56,6 +58,9 @@ pub struct Analysis {
     /// Titles and counts arriving for the rows. `None` once the counter has
     /// finished and hung up.
     counts: Option<Receiver<Counted>>,
+    /// The folder being read, off the window's thread. Asking about another
+    /// replaces it, so a slow answer about the last one is never shown.
+    scan: Option<Receiver<Scan>>,
     /// The destination this view last opened on, by itself. `None` until the
     /// view is first shown, so a launch that never opens Analysis never
     /// scans a drive for it.
@@ -154,7 +159,10 @@ impl Analysis {
     /// Whether a worker still has something to say — for the screenshot,
     /// which must not photograph a list whose figures are still blank.
     pub(super) fn busy(&self) -> bool {
-        self.counts.is_some() || self.run.is_some() || self.people_count.is_some()
+        self.scan.is_some()
+            || self.counts.is_some()
+            || self.run.is_some()
+            || self.people_count.is_some()
     }
 
     /// Bring the saved list in this folder up to date with every listed
@@ -182,7 +190,8 @@ impl Analysis {
     /// keeps its list in its own folder.
     fn people_dir(&self) -> Option<PathBuf> {
         self.state
-            .folder()
+            .root
+            .clone()
             .map(|f| if f.is_file() { refresh::beside(&f) } else { f })
     }
 
@@ -196,26 +205,66 @@ impl Analysis {
         let Some(rx) = &self.people_count else {
             return;
         };
-        for tally in rx.try_iter().collect::<Vec<_>>() {
-            match tally {
-                Tally::Read { done, of } => {
+        loop {
+            match rx.try_recv() {
+                Ok(Tally::Read { done, of }) => {
                     self.people.working = Some(format!("reading {done} of {of} exports"));
                 }
-                Tally::Done(list) => {
+                Ok(Tally::Done(list)) => {
                     self.people.set(list);
-                    self.people_count = None;
-                    return;
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                // Gone without its list: it crashed.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.people.working = None;
+                    self.state.status = format!("Counting people failed: {LOST}");
+                    break;
                 }
             }
         }
+        self.people_count = None;
     }
 
-    /// Re-read the folder in the field, and send whatever is new off to be
-    /// counted.
+    /// Read the folder in the field, off the paint thread. What it holds goes
+    /// on screen in [`Self::drain_scan`].
     fn rescan(&mut self, ctx: &egui::Context) {
-        let todo = self.state.rescan();
         self.forget_people();
-        self.count(todo, ctx);
+        let Some(root) = self.state.folder() else {
+            self.scan = None;
+            self.state.show_scan(None);
+            return;
+        };
+        self.state.status = "Reading the folder…".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = wake(ctx);
+        std::thread::Builder::new()
+            .name("tga-scan".into())
+            .spawn(move || {
+                let _ = tx.send(Scan::of(root));
+                wake();
+            })
+            .expect("the OS refused a worker thread");
+        self.scan = Some(rx);
+    }
+
+    /// The folder has been read: show it, and send whatever is new off to be
+    /// counted. Not mid-run — the rows are the run's — so it waits for the end.
+    fn drain_scan(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.scan.as_ref().filter(|_| !self.state.running) else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(scan) => {
+                let todo = self.state.show_scan(Some(scan));
+                self.count(todo, ctx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.state.status = format!("Reading the folder failed: {LOST}");
+            }
+        }
+        self.scan = None;
     }
 
     /// F5: read the folder again. Not mid-run — the rows are the run's.
@@ -226,9 +275,8 @@ impl Analysis {
     }
 
     fn set_path(&mut self, path: &Path, ctx: &egui::Context) {
-        let todo = self.state.set_path(path);
-        self.forget_people();
-        self.count(todo, ctx);
+        self.state.path = path.to_string_lossy().into_owned();
+        self.rescan(ctx);
     }
 
     fn count(&mut self, todo: Vec<Source>, ctx: &egui::Context) {
@@ -335,6 +383,7 @@ impl Analysis {
     /// In a batch, because a run emits one message per topic it reads, and a
     /// ten-topic export would otherwise be ten frames nobody sees.
     pub(super) fn drain(&mut self, ctx: &egui::Context) {
+        self.drain_scan(ctx);
         self.drain_counts();
         self.drain_run();
         self.drain_people();
@@ -369,9 +418,18 @@ impl Analysis {
         let Some(run) = &self.run else {
             return;
         };
-        let batch: Vec<job::Progress> = run.events.try_iter().collect();
+        let mut batch = Vec::new();
+        let hung_up = loop {
+            match run.events.try_recv() {
+                Ok(event) => batch.push(event),
+                Err(e) => break e == std::sync::mpsc::TryRecvError::Disconnected,
+            }
+        };
         for event in batch {
             self.state.apply(event);
+        }
+        if hung_up && self.state.running {
+            end_lost_run(&mut self.state);
         }
         if !self.state.running {
             // The worker is finished with; dropping the receiver is what lets a
@@ -438,10 +496,13 @@ impl Analysis {
             if button(ui, &label, self.state.ready(), true, p).clicked() {
                 self.start(ctx);
             }
-            if running && button(ui, "Stop", !self.state.stopping, false, p).clicked() {
-                self.stop();
-            }
-            if button(
+            // Stop stands in for the button a run disables, so a narrow window
+            // still has room for the path.
+            if running {
+                if button(ui, "Stop", !self.state.stopping, false, p).clicked() {
+                    self.stop();
+                }
+            } else if button(
                 ui,
                 "One report for all",
                 self.state.ready_together(),
@@ -452,11 +513,6 @@ impl Analysis {
             .clicked()
             {
                 self.start_together(ctx);
-            }
-            if let Some(combined) = self.state.combined.clone() {
-                if button(ui, "Open combined", !running, false, p).clicked() {
-                    self.open_report(&combined);
-                }
             }
             ui.add_space(space::STEP);
             if button(ui, "People", !self.state.entries.is_empty(), false, p)
@@ -486,15 +542,19 @@ impl Analysis {
                 // Pasting a path out of Explorer is how this view is actually
                 // used, so the field is a field and not a label beside a
                 // Choose button.
-                let edited = ui
+                // Read on Enter or on leaving the field, never per letter:
+                // half a path is some other folder, and a scan also renames
+                // the old `report.html` it finds.
+                let left = ui
                     .add_enabled(
                         !running,
                         field(&mut self.state.path, p)
                             .hint_text(r"C:\...\telegram export")
                             .desired_width(width),
                     )
-                    .changed();
-                if edited {
+                    .lost_focus();
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if left && (enter || self.state.folder() != self.state.root) {
                     self.rescan(ctx);
                 }
             });
@@ -524,12 +584,14 @@ impl Analysis {
         }
         let bare = egui::Frame::NONE.fill(p.bg);
         if self.state.entries.is_empty() {
-            let empty = if self.state.folder().is_none() {
+            let empty = if self.scan.is_some() {
+                EmptyState::new("Reading the folder…", None)
+            } else if self.state.root.is_none() {
                 EmptyState::new(
                     "Choose an export",
                     Some(
-                        "A folder of result.json files, one of the exporter's databases, \
-                         or the folder it syncs them into. Paste a path above, press \
+                        "Choose the folder your chats were exported into, by this app or by \
+                         Telegram Desktop: paste its path above and press Enter, press \
                          Choose, or drop it on the window."
                             .into(),
                     ),
@@ -538,8 +600,9 @@ impl Analysis {
                 EmptyState::new(
                     "No exports here",
                     Some(
-                        "No result.json under it, and no .sqlite in it or in the folders \
-                         directly inside it."
+                        "This folder has no exported chats in it. Export one under Chats, or \
+                         choose another folder. An export is a folder with a result.json, \
+                         or a .sqlite database."
                             .into(),
                     ),
                 )
@@ -589,7 +652,7 @@ impl Analysis {
             ui.label(meta("Show", p));
             egui::ComboBox::from_id_salt("analysis-show")
                 .selected_text(text(self.state.show.label(), p))
-                .width(170.0)
+                .width(140.0)
                 .show_ui(ui, |ui| {
                     for option in Show::ALL {
                         ui.selectable_value(&mut self.state.show, option, text(option.label(), p));
@@ -598,7 +661,7 @@ impl Analysis {
             ui.label(meta("Sort", p));
             egui::ComboBox::from_id_salt("analysis-sort")
                 .selected_text(text(self.state.sort.label(), p))
-                .width(190.0)
+                .width(160.0)
                 .show_ui(ui, |ui| {
                     for option in Sort::ALL {
                         ui.selectable_value(&mut self.state.sort, option, text(option.label(), p));
@@ -611,7 +674,7 @@ impl Analysis {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let typed = ui.add(
                     field(&mut self.search, p)
-                        .hint_text("Search messages in every database…")
+                        .hint_text("Search all messages…")
                         .desired_width(FILTER_W),
                 );
                 let needle = self.search.trim();
@@ -619,7 +682,7 @@ impl Analysis {
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && !needle.is_empty()
                 {
-                    if let Some(dir) = self.state.folder() {
+                    if let Some(dir) = &self.state.root {
                         self.search_all =
                             Some((needle.to_string(), dir.to_string_lossy().into_owned()));
                     }
@@ -671,11 +734,8 @@ impl Analysis {
         }
 
         let mut act = None;
-        inside(ui, rect, |ui| {
+        inside(ui, rect, GUTTER, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            // A label is selectable text by default, and selectable text takes
-            // the click: the title and the count were where a tick missed.
-            ui.style_mut().interaction.selectable_labels = false;
             // Painted, not clickable: the row is the control.
             tick_mark(ui, ticked, p);
             ui.add_space(12.0);
@@ -835,6 +895,11 @@ impl Analysis {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(figure(self.state.selection_label(), p));
+                if let Some(combined) = self.state.combined.clone() {
+                    if action(ui, text("Open combined", p), !self.state.running).clicked() {
+                        self.open_report(&combined);
+                    }
+                }
             });
         });
     }
@@ -858,6 +923,32 @@ impl Analysis {
     pub(super) fn fill(&self) -> Option<f32> {
         self.state.fill()
     }
+}
+
+/// What is said of a worker that went without an ending.
+const LOST: &str = "it stopped unexpectedly. The log says why";
+
+/// The run's worker hung up without `Finished` — it crashed — so the rows it
+/// was reading failed and the run is over. Left alone, the view said "Making
+/// reports" until the window was restarted.
+fn end_lost_run(state: &mut State) {
+    let mut lost: Vec<PathBuf> = state
+        .entries
+        .iter()
+        .filter(|e| e.outcome == Outcome::Running)
+        .map(|e| e.target.path().to_path_buf())
+        .collect();
+    // The combined report, or a chat that is no row here.
+    if lost.is_empty() {
+        lost.push(state.root.clone().unwrap_or_default());
+    }
+    for path in lost {
+        state.apply(job::Progress::Failed {
+            path,
+            error: LOST.into(),
+        });
+    }
+    state.apply(job::Progress::Finished { stopped: true });
 }
 
 /// Take a chat out of the saved list in `dir` and show what is left; a
@@ -888,24 +979,6 @@ pub(super) fn report_label(ticked: usize, running: bool) -> String {
         (false, 1) => "Make 1 report".into(),
         (false, n) => format!("Make {n} reports"),
     }
-}
-
-/// Lay a row's contents out inside the rect it was given, **vertically
-/// centred**, between the panel's gutters. A layout given the row rect centres
-/// in the row; `horizontal_centered` centres in a 30-point strip and leaves
-/// every row sitting high in its own box — the chat list found that one.
-fn inside<R>(ui: &mut Ui, rect: egui::Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + GUTTER, rect.top()),
-        egui::pos2(rect.right() - GUTTER, rect.bottom()),
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center)),
-        add,
-    )
-    .inner
 }
 
 #[cfg(test)]
@@ -943,6 +1016,38 @@ mod tests {
                 "{name} has drifted from the report's stylesheet"
             );
         }
+    }
+
+    #[test]
+    fn a_run_whose_worker_crashed_ends_as_a_failure() {
+        let mut state = super::State::default();
+        state.running = true;
+        super::end_lost_run(&mut state);
+        assert!(!state.running);
+        assert!(state.status.contains("1 failed"), "{}", state.status);
+    }
+
+    #[test]
+    fn a_folder_is_read_off_the_window_and_the_last_one_asked_for_wins() {
+        let base = std::env::temp_dir().join(format!("tt-app-scan-{}", std::process::id()));
+        for name in ["A", "B"] {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            std::fs::write(dir.join("result.json"), b"{}").expect("write");
+        }
+        let ctx = super::egui::Context::default();
+        let mut a = super::Analysis::default();
+        a.set_path(&base.join("A"), &ctx);
+        assert!(a.state.root.is_none(), "nothing is read on this thread");
+        a.set_path(&base.join("B"), &ctx);
+        let t = std::time::Instant::now();
+        while a.scan.is_some() && t.elapsed().as_secs() < 10 {
+            a.drain(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(a.state.root, Some(base.join("B")));
+        assert_eq!(a.state.entries.len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -59,7 +59,8 @@ The rail has five places:
   local model (see below). Pick a chat, the days, **Short**, **Detailed** or
   **Sections**, the whole group or by topic, and the language; press
   **Summarise**.
-- **Settings** — every setting says what it does on the line under it.
+- **Settings** — press the **?** beside a setting to read what it does. The
+  technical ones are under **Advanced**, folded at the bottom.
 
 Reading a database shows deleted and edited messages, every earlier version,
 and the files it kept — **Save as…** writes one out, **Export as folder…**
@@ -106,9 +107,9 @@ change:
 | **From / Until** | blank | A folder export of only those days, both included |
 | **Size limit** | 20 MB | Anything bigger is skipped. `0` means no limit — a busy group can run to tens of gigabytes |
 | **Download media** | on | Turn off for text-only pages, which is enormously faster |
-| **Where exports go** | `Exports/` | Point it anywhere. Analysis follows it |
+| **Export folder** | `Exports/` | Point it anywhere. Analysis follows it |
 | **Split forum topics** | on | |
-| **Member list cap** | 10,000 | Large public channels stop serving the list well before that |
+| **Member list cap** (under Advanced) | 10,000 | Large public channels stop serving the list well before that |
 | **Report after each export** | off | Writes each chat's report while the next one downloads |
 | **People by @handle** | off | Reports name people by @handle, never by the name you saved them under |
 
@@ -162,7 +163,7 @@ an OCR model (PaddleOCR-VL, if you put it in the models folder), before the
 summary is written, so the summary knows what they said. The card holds one
 model at a time, so the app loads the OCR, reads the days' photos, then swaps
 in the summary's model. Each photo is read once and remembered. **Settings →
-Summaries → Read text in photos** turns it off.
+Summaries → Read photos and recordings** turns it off.
 
 If another program's model server is on the port, the Summaries view says so
 under the form — which model it has loaded, and what that means: with Gemma, a
@@ -198,7 +199,7 @@ created, though that offers nothing on a FAT32 or exFAT drive. (It was called
 `TelegramExporterData/`; the first run renames it.)
 
 If you're ever unsure, revoke the session from Telegram → **Settings →
-Devices**. Reporting a problem? Settings → **Copy diagnostics** gives you the
+Devices**. Reporting a problem? Settings → **Advanced → Copy diagnostics** gives you the
 version and settings with the credentials taken out; see `SECURITY.md` for
 anything security-related.
 

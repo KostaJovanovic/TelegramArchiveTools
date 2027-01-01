@@ -51,6 +51,7 @@ pub async fn sign_in(settings: Settings, tx: Events) {
         Ok(false) => {
             // Reached Telegram, not signed in yet.
             let _ = tx.send(Event::Status("Not signed in".into()));
+            let _ = tx.send(Event::Log("Reached Telegram: not signed in".into()));
         }
         Err(e) => {
             let _ = tx.send(Event::Failed {
@@ -649,6 +650,7 @@ pub async fn count_people(
             Err(None) => {}
         }
     }
+    let saving = tga_run::people::saving();
     let list = match tga_run::people::Book::load(&dir) {
         Ok(mut book) => {
             for chat in &counted {
@@ -674,6 +676,7 @@ pub async fn count_people(
             }
         }
     };
+    drop(saving);
     let _ = tx.send(Event::People(Box::new(list)));
 }
 

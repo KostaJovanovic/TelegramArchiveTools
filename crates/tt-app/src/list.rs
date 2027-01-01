@@ -48,9 +48,14 @@ pub fn human_when(timestamp: i64, now: DateTime<Local>) -> String {
 /// case have one home — a chat Telegram gave no last message reads as its kind
 /// alone, not as its kind followed by a dangling separator.
 pub fn caption(chat: &ChatInfo, now: DateTime<Local>) -> String {
+    let kind = if chat.is_forum {
+        "Forum supergroup"
+    } else {
+        chat.kind.label()
+    };
     let mut line = match human_when(chat.last_activity, now) {
-        when if when.is_empty() => chat.kind.label().to_string(),
-        when => format!("{}  {when}", chat.kind.label()),
+        when if when.is_empty() => kind.to_string(),
+        when => format!("{kind}  {when}"),
     };
     if let Some(m) = &chat.migration {
         line.push_str("    ");
@@ -538,6 +543,14 @@ mod tests {
             message_count: count,
             migration: None,
         }
+    }
+
+    #[test]
+    fn a_forum_says_so_in_its_caption() {
+        let mut c = chat(1, "a", None);
+        assert!(!caption(&c, Local::now()).contains("Forum"));
+        c.is_forum = true;
+        assert!(caption(&c, Local::now()).starts_with("Forum supergroup"));
     }
 
     fn kinded(id: i64, title: &str, kind: ChatKind) -> ChatInfo {

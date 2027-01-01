@@ -204,6 +204,16 @@ fn main() {
     {
         return;
     }
+    // A command that writes has the folder to itself for as long as it runs.
+    if let Command::Export(args) = &command {
+        if cli::writes(args) && !instance::hold(&tgx_tg::config::data_dir()) {
+            finish(Err(anyhow::anyhow!(
+                "the TelegramTools window is open on this data folder, or another command \
+                 is still running on it; close it or let it finish first, so the two do not \
+                 both write into the same files"
+            )));
+        }
+    }
 
     // **First, because until this line every `log::` call in the program was a
     // no-op.** Nothing installed a `log` implementation, so our own warnings —

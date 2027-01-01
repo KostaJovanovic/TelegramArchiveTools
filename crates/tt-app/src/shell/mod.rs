@@ -181,6 +181,8 @@ pub struct Shell {
     signing_out: bool,
     /// Reset settings has been pressed once; the next press does it.
     reset_armed: bool,
+    /// Settings' Advanced section is unfolded. Not kept between launches.
+    advanced_open: bool,
     /// The stored zoom changed under the window — a reset — and the context
     /// has not been told. `track_window` would otherwise copy the old zoom
     /// straight back into the settings on the next frame.
@@ -387,13 +389,8 @@ impl Shell {
             ..Default::default()
         };
         let next_sync = schedule_from(&settings, std::time::Instant::now());
-        // The last summary's length and language: the next starts there.
         let mut summaries = summaries::SummariesState::default();
-        summaries.length =
-            tga_run::tga_sum::Length::parse(&settings.summary_length).unwrap_or_default();
-        summaries.lang = tga_run::tga_sum::Lang::parse(&settings.summary_lang).unwrap_or_default();
-        summaries.catchup.days = tga_run::catchup::Days::parse(&settings.catchup_days);
-        summaries.from_last = settings.summary_from_last;
+        summary_choices(&mut summaries, &settings);
         Self {
             summaries,
             next_sync,
@@ -453,6 +450,7 @@ impl Shell {
             sign_out_armed: false,
             signing_out: false,
             reset_armed: false,
+            advanced_open: shot::advanced(),
             zoom_stale: false,
             tray: None,
             tray_failed: false,
@@ -518,15 +516,22 @@ impl Shell {
             self.apply(crate::bridge::Event::Chats(shot::chats()));
             return;
         }
-        if self.settings.api_id != 0
+        self.probe_session();
+    }
+
+    /// Sign in with the session on disk, if there is one to try. `false`
+    /// when there is not.
+    fn probe_session(&mut self) -> bool {
+        let saved = self.settings.api_id != 0
             && !self.settings.api_hash.is_empty()
-            && tgx_tg::config::session_file().exists()
-        {
+            && tgx_tg::config::session_file().exists();
+        if saved {
             let tx = self.bridge.sender();
             let settings = self.settings.clone();
             self.bridge
                 .spawn(async move { crate::actions::sign_in(settings, tx).await });
         }
+        saved
     }
 
     /// The filter box's text became this. **One writer for the filter.**
@@ -803,6 +808,16 @@ impl Shell {
     }
 }
 
+/// Put the stored summary choices on the Summaries and Catch up forms: the last
+/// summary's length and language, and the days. At launch, and after a reset.
+fn summary_choices(summaries: &mut summaries::SummariesState, settings: &Settings) {
+    summaries.length =
+        tga_run::tga_sum::Length::parse(&settings.summary_length).unwrap_or_default();
+    summaries.lang = tga_run::tga_sum::Lang::parse(&settings.summary_lang).unwrap_or_default();
+    summaries.catchup.days = tga_run::catchup::Days::parse(&settings.catchup_days);
+    summaries.from_last = settings.summary_from_last;
+}
+
 /// When the scheduled sync is next due, counted from `now`; `None` when the
 /// interval is 0.
 fn schedule_from(settings: &Settings, now: std::time::Instant) -> Option<std::time::Instant> {
@@ -825,7 +840,7 @@ fn schedule_from(settings: &Settings, now: std::time::Instant) -> Option<std::ti
 /// `u32`s. Raw because a PNG encoder is a dependency this app has no other use
 /// for; `tools/shot.ps1` turns it into an image.
 ///
-/// `TGX_SHOT_VIEW=chats|settings|queue|viewer|analysis|summaries` picks which view to draw
+/// `TGX_SHOT_VIEW=chats|settings|advanced|queue|viewer|analysis|summaries` picks which view to draw
 /// first, `TGX_SHOT_DB=<part of a title>` which database the viewer opens, and
 /// `TGX_SHOT_ANALYSIS=<folder>` which folder Analysis lists — never the
 /// real destination, which is other people's chat titles.
@@ -906,13 +921,18 @@ mod shot {
     pub(super) fn view() -> Option<View> {
         match std::env::var("TGX_SHOT_VIEW").ok()?.as_str() {
             "chats" => Some(View::Chats),
-            "settings" => Some(View::Settings),
+            "settings" | "advanced" => Some(View::Settings),
             "queue" | "activity" => Some(View::Queue),
             "viewer" => Some(View::Viewer),
             "analysis" => Some(View::Analysis),
             "summaries" | "onechat" => Some(View::Summaries),
             _ => None,
         }
+    }
+
+    /// Settings with Advanced unfolded.
+    pub(super) fn advanced() -> bool {
+        path().is_some() && std::env::var("TGX_SHOT_VIEW").is_ok_and(|v| v == "advanced")
     }
 
     /// Summaries on its One chat page rather than Catch up.

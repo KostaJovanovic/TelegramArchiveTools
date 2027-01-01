@@ -126,14 +126,21 @@ impl People {
                                 pressed = Some(Asked::Action(label));
                             }
                         }
+                    });
+                });
+                // A line of their own: with the count and the buttons they are
+                // wider than a small window.
+                ui.add_space(space::TIGHT);
+                tgx_ui::components::row(ui, |ui| {
+                    if let Some(tab) = segmented(ui, &TABS, self.tab, p) {
+                        self.tab = tab;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add(
                             field(&mut self.filter, p)
                                 .hint_text("Filter")
                                 .desired_width(200.0),
                         );
-                        if let Some(tab) = segmented(ui, &TABS, self.tab, p) {
-                            self.tab = tab;
-                        }
                     });
                 });
                 if !self.list.notes.is_empty() {

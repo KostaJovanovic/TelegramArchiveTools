@@ -51,6 +51,7 @@ impl Shell {
                 // exactly what could end up ordered behind the window.
                 self.login = None;
                 self.status = format!("Signed in: {name}");
+                self.journal.push("Signed in");
                 self.account = Some(name);
             }
             Event::SignedOut { revoked, removed } => self.signed_out(revoked, removed),
@@ -199,6 +200,9 @@ impl Shell {
                 root,
                 database,
             } => {
+                if let Some(db) = &database {
+                    self.viewer.synced(db, chat_id);
+                }
                 // **Report after export.** Handed over as each chat finishes,
                 // not when the run does, so the reports are written while the
                 // next chat downloads. The database when there is one — that
